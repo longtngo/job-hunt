@@ -11,6 +11,7 @@ import { useJobs } from '@/api/hooks';
 import { SideChat } from './SideChat';
 import { removePost, resetRemoved, restorePost } from '@/features/detail/other-posts';
 import { setChatMeta } from './chatMeta';
+import { putChat } from './live';
 
 /** The app's board keeps the jobs query mounted, so sendChat's last step (refetching jobs) takes a network round trip after the chat rows land. */
 const JobsObserver = () => { useJobs(); return null; };
@@ -85,8 +86,17 @@ const clearFromMenu = async () => {
 };
 const typeIn = (v: string) => fireEvent.change(box(), { target: { value: v } });
 
+// The empty chat's starters, as drawn: the four in front, the rest behind More ideas under their headings.
+const region = () => screen.getByRole('region', { name: 'Messages' });
+const front = () => [...region().querySelectorAll<HTMLElement>('[data-starters] [data-chip]')].map((b) => b.textContent);
+const rest = () => [...region().querySelectorAll<HTMLElement>('[data-rest] [data-chip]')].map((b) => b.textContent);
+const headings = () => [...region().querySelectorAll<HTMLElement>('[data-rest] h3')].map((h) => h.textContent);
+const moreBtn = () => region().querySelector<HTMLElement>('[data-more]');
+/** A chip by the question it sends: its spoken name and its tooltip are the whole question, not its short label. */
+const chip = (question: string) => screen.getByRole<HTMLButtonElement>('button', { name: question });
+
 describe('SideChat', () => {
-  it('shows the empty state, the context line and the suggestions, the first naming the company', async () => {
+  it('shows the empty state, the context line and the chips, the first naming the company', async () => {
     serve();
     mount();
     expect(await screen.findByText('Ask anything about this job')).toBeTruthy();
@@ -94,8 +104,8 @@ describe('SideChat', () => {
     expect(await screen.findByText(`Ask about ${CO}`)).toBeTruthy();
     expect(screen.getByText('Senior Engineer')).toBeTruthy();
     expect(await screen.findByRole('button', { name: /^Uses the post/ })).toBeTruthy();
-    const names = (await screen.findAllByRole('button')).map((b) => b.textContent).filter((t) => /\?$|bullets$/.test(t ?? '') && !t!.startsWith('Ask about'));
-    expect(names).toEqual([`Why do you want to work at ${CO}?`, 'What should I know before the interview?', 'Is the pay worth it for this role?', 'Summarise the research in 5 bullets']);
+    // A job that is ingested stands in To decide: its own four, in order.
+    expect(front()).toEqual(['Am I a good fit?', 'Is the pay worth it?', 'Why this company?', 'Cover letter']);
     expect(box().placeholder).toBe('Ask, or paste a question from the form');
   });
 
@@ -112,11 +122,12 @@ describe('SideChat', () => {
     expect(container.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(3);
   });
 
-  it('a suggestion sends at once', async () => {
+  // The old test pressed the wide button "Is the pay worth it for this role?"; that question is now the chip "Is the pay worth it?".
+  it('a chip sends its whole question at once, not its short label', async () => {
     const { hits } = serve();
     mount();
-    fireEvent.click(await screen.findByRole('button', { name: 'Summarise the research in 5 bullets' }));
-    await waitFor(() => expect(hits).toEqual([{ method: 'POST', path: '/api/jobs/101/chat', body: { text: 'Summarise the research in 5 bullets' } }]));
+    fireEvent.click(await screen.findByRole('button', { name: 'Is the pay worth it for this role?' }));
+    await waitFor(() => expect(hits).toEqual([{ method: 'POST', path: '/api/jobs/101/chat', body: { text: 'Is the pay worth it for this role?' } }]));
   });
 
   // The chunk flow runs outside act: act batches the chunks into one commit and hides the doubles and gaps the probe counts.
@@ -736,6 +747,116 @@ describe('SideChat', () => {
     mount();
     expect(await screen.findByRole('button', { name: 'Retry' })).toBeTruthy();
     expect(screen.getByText(/gone/)).toBeTruthy();
+  });
+});
+
+describe('SideChat: the starters', () => {
+  const ready = async () => { await screen.findByText('Ask anything about this job'); };
+
+  it('the four in front are the job\'s status\'s own, and the rest stand behind More ideas', async () => {
+    serve({ job: { status: 'screening' } });
+    mount();
+    await ready();
+    expect(front()).toEqual(['Interview prep', 'Why this company?', 'Pay to ask for', 'Questions to ask']);
+    expect(rest()).toEqual([]);
+    expect(headings()).toEqual([]);
+    expect(moreBtn()?.textContent).toBe('More ideas');
+    // The chip's spoken name and its tooltip are the whole question; its words on the screen are the short label.
+    const prep = chip('What should I know before the interview?');
+    expect(prep.textContent).toBe('Interview prep');
+    expect([prep.getAttribute('aria-label'), prep.dataset.tip]).toEqual(['What should I know before the interview?', 'What should I know before the interview?']);
+    expect(chip(`Why do you want to work at ${CO}?`).textContent).toBe('Why this company?');
+  });
+
+  it('a job with no company: the chip still asks about "this company"', async () => {
+    serve({ job: { company: null } });
+    mount();
+    await ready();
+    expect(chip('Why do you want to work at this company?').textContent).toBe('Why this company?');
+  });
+
+  it('More ideas opens the rest in place under two headings, goes away itself, and the first new chip takes the focus', async () => {
+    serve({ job: { status: 'ingested' } });
+    mount();
+    await ready();
+    fireEvent.click(moreBtn()!);
+    expect(moreBtn()).toBeNull();
+    expect(headings()).toEqual(['Draft an answer', 'Learn about the job']);
+    expect(rest()).toEqual(['Why this role?', 'Research in 5 bullets', 'What to check first']);
+    expect(document.activeElement).toBe(chip('Why are you interested in this role?'));
+  });
+
+  it('a heading with no chip is not drawn', async () => {
+    serve({ job: { status: 'offered' } });
+    mount();
+    await ready();
+    fireEvent.click(moreBtn()!);
+    // Offered has only "Learn about the job" behind it.
+    expect(headings()).toEqual(['Learn about the job']);
+    expect(rest()).toEqual(['Is the pay worth it?', 'Research in 5 bullets']);
+  });
+
+  it('a chip behind More ideas sends its whole question too', async () => {
+    const { hits } = serve({ job: { status: 'ingested' } });
+    mount();
+    await ready();
+    fireEvent.click(moreBtn()!);
+    fireEvent.click(chip('What should I check about this job before I apply?'));
+    await waitFor(() => expect(hits).toEqual([{ method: 'POST', path: '/api/jobs/101/chat', body: { text: 'What should I check about this job before I apply?' } }]));
+  });
+
+  it('the chips follow the job\'s status at once; More ideas stays open, and the focus is not lost when its chip goes', async () => {
+    serve({ job: { status: 'ingested' } });
+    const view = mount();
+    await ready();
+    fireEvent.click(moreBtn()!);
+    expect(document.activeElement).toBe(chip('Why are you interested in this role?'));
+    // The person is on a chip the new status does not draw.
+    chip('Write a cover letter for me.').focus();
+    act(() => { view.qc.setQueryData(['job', 101], (d) => d && { ...d, status: 'applied' }); });
+    await waitFor(() => expect(front()).toEqual(['Follow-up message', 'Recruiter call', 'Pay to ask for', 'Why this company?']));
+    expect(headings()).toEqual(['Draft an answer', 'Learn about the job']); // still open
+    expect(rest()).toEqual(['Why this role?', 'Research in 5 bullets', 'Is the pay worth it?']);
+    expect(document.activeElement).toBe(box()); // the box, never nothing
+  });
+
+  it('chips that change while none of them has the focus do not put it in the box', async () => {
+    serve({ job: { status: 'ingested' } });
+    const view = mount();
+    await ready();
+    expect(document.activeElement).toBe(document.body);
+    act(() => { view.qc.setQueryData(['job', 101], (d) => d && { ...d, status: 'applied' }); });
+    await waitFor(() => expect(front()[0]).toBe('Follow-up message'));
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('the chips are disabled when a question cannot be sent, and More ideas still opens', async () => {
+    serve();
+    const view = mount();
+    await ready();
+    // A reply is coming from elsewhere: the rows are there, but `from` is not the real newest row yet.
+    act(() => { putChat(view.qc, 101, () => ({ live: { from: '', q: null, text: '', calls: [], down: [], startedAt: Date.now(), reading: false } })); });
+    await waitFor(() => expect(chip('Am I a good fit for this role, and what is missing?').getAttribute('aria-disabled')).toBe('true'));
+    expect(rest()).toEqual([]);
+    fireEvent.click(moreBtn()!);
+    expect(headings()).toEqual(['Draft an answer', 'Learn about the job']);
+    expect(chip('Why are you interested in this role?').getAttribute('aria-disabled')).toBe('true');
+  });
+
+  it('More ideas is closed again in the next empty chat', async () => {
+    serve();
+    const view = mount();
+    await ready();
+    fireEvent.click(moreBtn()!);
+    expect(headings()).toHaveLength(2);
+    // The chat is no longer empty, so the starters are gone with it.
+    view.qc.setQueryData(['chat', 101], { messages: [msg(1, 'user', 'A question')], busy: false, sources: [], earlier: [] });
+    await waitFor(() => expect(screen.queryByText('Ask anything about this job')).toBeNull());
+    // Cleared, it is empty again: More ideas is shut.
+    view.qc.setQueryData(['chat', 101], { messages: [], busy: false, sources: [], earlier: [] });
+    await ready();
+    expect(moreBtn()).toBeTruthy();
+    expect(headings()).toEqual([]);
   });
 });
 

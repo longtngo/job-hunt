@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import { justOpened, refused, tooSoon } from '@/lib/too-soon';
-import { ArrowUpIcon, ChevronLeftIcon, ChevronsRightIcon, EyeIcon, MoreHorizontal, PencilIcon, SquareIcon, TriangleAlert } from 'lucide-react';
+import { ArrowUpIcon, ChevronDownIcon, ChevronLeftIcon, ChevronsRightIcon, EyeIcon, MoreHorizontal, PencilIcon, SquareIcon, TriangleAlert } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { CHAT_TEXT_MAX, EMPTY_TRACE, type ChatInput, type ChatMessage } from '@jh/shared';
 import { notFound } from '@/api/client';
@@ -12,6 +12,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
 import { MessageBar } from '@/features/shell/MessageBar';
+import { tip } from '@/features/shell/KeyTip';
 import { useDrafts } from '@/lib/drafts';
 import { focusLost } from '@/lib/return-focus';
 import { useCompact } from '@/lib/use-compact';
@@ -24,12 +25,11 @@ import { MessageMeta } from './MessageMeta';
 import { WorkLog, Working } from './WorkLog';
 import { noteOf } from './liveTrace';
 import { askChat, chatMark, draftStore, recentChats, rowKey, seenChat, stopWhenHeard, takeBack, useChats, type Chats } from './live';
+import { groupsOf, startersOf, type Starter } from './starters';
 
 const Callout = ({ tone, children }: { tone: 'muted' | 'mid' | 'lo' | 'hi'; children: React.ReactNode }) => (
   <div className={cn('rounded-[7px] px-3 py-2 text-sm', { muted: 'bg-muted text-muted-foreground', mid: 'bg-mid-soft text-mid', lo: 'bg-lo-soft text-lo', hi: 'bg-hi-soft text-hi' }[tone])}>{children}</div>
 );
-
-const suggestions = (company: string) => [`Why do you want to work at ${company}?`, 'What should I know before the interview?', 'Is the pay worth it for this role?', 'Summarise the research in 5 bullets'];
 
 /** Where the last block ends in no words (a table, a card): styles.css hides this one and draws the cursor after the words otherwise. */
 const Cursor = () => <span aria-hidden data-caret className="inline-block h-3.5 w-[7px] animate-pulse bg-foreground align-[-2px] motion-reduce:animate-none" />;
@@ -190,6 +190,26 @@ export function SideChat({ jobId, page, bar, focus, onClose, onOpenChat = () => 
   const last = messages?.at(-1);
   const answering = busy || reading;
 
+  // The chips of the job's status: what is going on now or comes next. A status this build does not know gets the To decide row.
+  const starters = startersOf(job?.status);
+  const groups = groupsOf(starters.more);
+  // More ideas opens the rest in place and goes away itself; it is shut again in the next empty chat.
+  const [more, setMore] = useState(false);
+  const rest = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (messages?.length) setMore(false); }, [messages]);
+  // The rest stand where the button was: the first of them takes the focus, not the button that went.
+  useLayoutEffect(() => { if (more) rest.current?.querySelector<HTMLElement>('button')?.focus(); }, [more]);
+  // A chip that had the focus can go when the job's status changes under the open chat: the box takes it, never nothing.
+  // Only then: a job that has just loaded changes the chips too, and takes the focus from nobody.
+  const onChip = useRef<HTMLElement | null>(null);
+  const drawn = starters.first.map((c) => c.label).join(',') + '|' + starters.more.map((c) => c.label).join(',');
+  const wasDrawn = useRef(drawn);
+  useEffect(() => {
+    if (wasDrawn.current === drawn) return;
+    wasDrawn.current = drawn;
+    if (onChip.current && !onChip.current.isConnected && focusLost(null)) input.current?.focus();
+  }, [drawn]);
+
   // Stop and Send take each other's place, so a pointer press just after is the one meant for the other. Keys are meant.
   const sentAt = useRef(-Infinity);
   const endedAt = useRef(-Infinity);
@@ -272,6 +292,13 @@ export function SideChat({ jobId, page, bar, focus, onClose, onOpenChat = () => 
     setPutBack(false);
     send({ text: t });
   };
+  // A chip: its short label on the screen, the whole question as its spoken name and its tooltip. A press sends the question.
+  const chip = (c: Starter) => {
+    const question = c.ask(company);
+    return (
+      <Button key={c.label} ref={justOpened} data-chip={c.label} variant="outline" className="h-auto min-h-9 max-w-full justify-start px-3 py-1.5 text-left font-normal whitespace-normal pointer-coarse:min-h-11" disabled={!canSend} aria-label={question} {...tip(question)} onClick={() => { input.current?.focus(); submit(question); }}>{c.label}</Button>
+    );
+  };
 
   const gone = notFound(chat.error) || notFound(jobQ.error);
   // The box grows and shrinks under the messages: a reader at the bottom stays there.
@@ -352,9 +379,28 @@ export function SideChat({ jobId, page, bar, focus, onClose, onOpenChat = () => 
               <b>Ask anything about this job</b>
               <div className="text-muted-foreground">The AI reads the post, the company research, the score{(chat.data?.sources ?? []).some((s) => s.key === 'reports' && !s.why) ? ', your resume and your context folders' : ' and your resume'}, and can search the web.</div>
               <div className="text-muted-foreground">Or paste a question from the application form to get a draft answer.</div>
-              <div className="mt-3 grid gap-2">
-                {job && suggestions(job.company ?? 'this company').map((s) => <Button key={s} ref={justOpened} variant="outline" className="h-auto min-h-9 justify-start py-2 text-left font-normal whitespace-normal pointer-coarse:min-h-11" disabled={!canSend} onClick={() => { input.current?.focus(); submit(s); }}>{s}</Button>)}
-              </div>
+              {job && (
+                <div className="mt-3 grid gap-3" onFocus={(e) => { onChip.current = e.target; }}>
+                  <div data-starters="" className="flex flex-wrap gap-2">
+                    {starters.first.map(chip)}
+                    {starters.more.length > 0 && !more && (
+                      <Button ref={justOpened} variant="ghost" data-more="" className="h-auto min-h-9 px-2.5 pointer-coarse:min-h-11" onClick={() => setMore(true)}>
+                        More ideas<ChevronDownIcon aria-hidden className="size-4" />
+                      </Button>
+                    )}
+                  </div>
+                  {more && groups.length > 0 && (
+                    <div data-rest="" ref={rest} className="grid gap-3">
+                      {groups.map((g) => (
+                        <div key={g.group} className="grid gap-2">
+                          <h3 className="text-xs font-semibold text-muted-foreground">{g.heading}</h3>
+                          <div className="flex flex-wrap gap-2">{g.chips.map(chip)}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           ) : (
             <>
