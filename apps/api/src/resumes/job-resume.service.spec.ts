@@ -2,6 +2,7 @@ import { type Career, type JobResumeCall, type Job, type ResumeAskCall, type Sto
 import { Logger, NotFoundException } from '@nestjs/common';
 import { eq, isNull } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { FoldersFor } from '../ai-tools/ai-tools.service';
 import { putCareer, readCareer } from '../career/state';
 import { applyRuns, jobs, profile, resumeDrafts, resumes, runs, sentResumes, skillList, skillMatches, statusEvents } from '../db/schema';
 import { JobsService } from '../jobs/jobs.service';
@@ -23,7 +24,8 @@ let svc: JobResumeService;
 let clock: number;
 let jobsSvc: JobsService;
 const now = () => (clock += 1);
-const make = () => new JobResumeService(h, resumesSvc, jobsSvc, { state: () => ({ aiPaused: undefined, inFlightAi: 0 }) } as unknown as PipelineService, ai.models, now, {} as never);
+const NO_FOLDERS: ReturnType<FoldersFor> = { servers: [], refused: false };
+const make = () => new JobResumeService(h, resumesSvc, jobsSvc, { state: () => ({ aiPaused: undefined, inFlightAi: 0 }) } as unknown as PipelineService, ai.models, now, {} as never, () => NO_FOLDERS);
 const addJob = (id: number, companyName: string, positionTitle: string, applied?: number) => {
   const at = new Date(1);
   h.db.insert(jobs).values({ id, url: `https://jobs.example/${id}`, urlKey: `k${id}`, status: applied ? 'applied' : 'new', statusChangedAt: at, createdAt: at }).run();
@@ -153,7 +155,7 @@ describe('a job resume (backlog 248)', () => {
   });
 
   it('a paused AI fails the run with no call', async () => {
-    const paused = new JobResumeService(h, resumesSvc, jobsSvc, { state: () => ({ aiPaused: { kind: 'ai_auth', message: 'x' } }) } as unknown as PipelineService, ai.models, now, {} as never);
+    const paused = new JobResumeService(h, resumesSvc, jobsSvc, { state: () => ({ aiPaused: { kind: 'ai_auth', message: 'x' } }) } as unknown as PipelineService, ai.models, now, {} as never, () => NO_FOLDERS);
     await paused.make(10);
     await settled(10);
     expect([draftRow(10)!.state, ai.calls.length]).toEqual(['failed', 0]);

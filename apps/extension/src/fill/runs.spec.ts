@@ -597,7 +597,7 @@ describe('relay', () => {
     const { child } = await going();
     const got = await send({ type: 'fill-ask', fields }, child);
     expect(got).toMatchObject({ ok: true, reply: { id: 'run-1' } });
-    expect(world.requests).toEqual([{ method: 'POST', path: '/api/fill', body: { pageUrl: company.url, frameUrl: child.url, fields } }]);
+    expect(world.requests).toEqual([{ method: 'POST', path: '/api/fill', body: { pageUrl: company.url, frameUrl: child.url, drafts: true, fields } }]);
     expect(run()?.ids).toEqual(['run-1']);
     const kept = JSON.stringify([...world.session.data, ...world.local.data]);
     expect(kept).not.toContain('UkVTVU1F');
@@ -611,7 +611,16 @@ describe('relay', () => {
     await runs.startFill(TAB);
     await answer(true);
     await send({ type: 'fill-ask', fields }, top);
-    expect(world.requests[0].body).toEqual({ pageUrl: top.url, fields });
+    expect(world.requests[0].body).toEqual({ pageUrl: top.url, drafts: true, fields });
+  });
+
+  it('an essay is written again without the folders for an ask of this run only', async () => {
+    const { child } = await going();
+    await send({ type: 'fill-ask', fields }, child);
+    await send({ type: 'fill-plain', id: 'run-9', field: 'f1' }, child);
+    expect(calls('POST')).toEqual(['/api/fill']);
+    await send({ type: 'fill-plain', id: 'run-1', field: 'f1' }, child);
+    expect(world.requests.at(-1)).toEqual({ method: 'POST', path: '/api/fill/run-1/plain', body: { field: 'f1' } });
   });
 
   it('a refused POST is handed on and no id is kept', async () => {

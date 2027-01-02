@@ -66,9 +66,9 @@ describe('list', () => {
 });
 
 describe('Reports', () => {
-  it('adds after a passing probe, on for the chat, and keeps no command', async () => {
+  it('adds after a passing probe, on for every part of the app, and keeps no command', async () => {
     const v = await addReports();
-    expect(v).toMatchObject({ kind: 'reports', features: ['chat'], enabled: true, name: 'Context folders', test: { ok: true } });
+    expect(v).toMatchObject({ kind: 'reports', features: ['chat', 'essay', 'resume'], enabled: true, name: 'Context folders', test: { ok: true } });
     expect(Object.keys(JSON.parse(rows()[0].config_json))).toEqual(['roots']);
     expect(v.roots).toEqual([{ name: 'reports', root: join(home, 'reports'), include: ['atlas'], folders: [{ name: 'atlas', files: 5 }, { name: 'job-hunt', files: 3 }] }]);
     expect(v).not.toHaveProperty('argv');

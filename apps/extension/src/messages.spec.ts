@@ -74,6 +74,9 @@ describe('parseMessage: fill', () => {
     [{ type: 'fill-quiet' }],
     [{ type: 'fill-state', state: { name: 'done' } }],
     [{ type: 'fill-do', what: 'undo' }],
+    [{ type: 'fill-do', what: 'draft', id: 'f1', value: 'text' }],
+    [{ type: 'fill-do', what: 'draft-plain', id: 'f1' }],
+    [{ type: 'fill-plain', id: 'run-1', field: 'f1' }],
     [{ type: 'fill-do', what: 'clear-changed' }],
     [{ type: 'fill-do', what: 'put-back', id: 'f1' }],
     [{ type: 'fill-do', what: 'go' }],
@@ -127,6 +130,10 @@ describe('parseMessage: fill', () => {
     for (const ok of [{ type: 'fill-jobs' }, { type: 'fill-unlink' }, { type: 'fill-link', id: 3 }, { type: 'fill-link-undo', change: 3 }, { type: 'fill-ask', fields: [], resume: 'out' }]) expect(parseMessage(ok)).toEqual(ok);
     for (const bad of [{ type: 'fill-link' }, { type: 'fill-link', id: '3' }, { type: 'fill-link', id: 0 }, { type: 'fill-link-undo', change: 1.5 }]) expect(parseMessage(bad)).toBeNull();
     expect(parseMessage({ type: 'fill-ask', fields: [], resume: 'x' })).toEqual({ type: 'fill-ask', fields: [] });
+  });
+
+  it('only a draft goes with a text', () => {
+    expect(parseMessage({ type: 'fill-do', what: 'put-back', value: 'x' })).toStrictEqual({ type: 'fill-do', what: 'put-back' });
   });
 
   it('what was sent keeps the known parts of each answer only', () => {

@@ -39,7 +39,7 @@ beforeEach(async () => {
   const pipeline = { state: () => ({ aiPaused: undefined, inFlightAi: 0 }) } as unknown as PipelineService;
   const jobsSvc = new JobsService(h, { state: () => ({}) } as never, now);
   const skills = new SkillsView(h, jobsSvc, { held: () => false } as never, pipeline, now);
-  svc = new JobResumeService(h, resumesSvc, jobsSvc, pipeline, ai.models, now, skills);
+  svc = new JobResumeService(h, resumesSvc, jobsSvc, pipeline, ai.models, now, skills, () => ({ servers: [], refused: false }));
 });
 afterEach(() => {
   svc.onModuleDestroy();

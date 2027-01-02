@@ -17,7 +17,7 @@ import { DraftDocument, isChecked, quiet } from './DraftDocument';
 import { FigureQuestion, tickedOf, type Figure, type FigureTyped } from './FigureQuestion';
 import { alertLine, message } from './GeneralResume';
 import { LineEditor } from './LineEditor';
-import { putChanges, type Patch, type Pressed, type PutChange, type ReviewSource } from './review-source';
+import { conflict, notSaved, putChanges, type Patch, type Pressed, type PutChange, type ReviewSource } from './review-source';
 import { SideBySide } from './SideBySide';
 import { BOX_TITLE, NOT_USED, TermBox } from './TermBox';
 import { asked, focusTitle, LineSheet, mineOnly, WordingCard } from './WordingCard';
@@ -30,8 +30,6 @@ function toPut(v: WordingView, patch: Patch): WordingPut {
   return { updatedAt: v.updatedAt!, changes, missing: v.draft!.missing.map((m) => ({ term: m.term, answer: m.term === patch.term ? patch.answer! : m.answer })) };
 }
 
-const conflict = (e: unknown) => e instanceof ApiError && e.status === 409;
-const notSaved = (e: Error) => `Not saved: ${e.message.replace(/\.$/, '')}.`;
 const KEPT = `${WORDING_REFUSED.otherWindow} Your text is kept.`;
 /** Why typed words were not saved: only the other window's 409 is said as that, any other 409 in the server's words. */
 const refusal = (e: Error) => !conflict(e) ? notSaved(e) : e.message === WORDING_REFUSED.otherWindow ? KEPT : e.message;
@@ -547,7 +545,7 @@ export function WordingReview({ source, onClose, onApproved }: { source: ReviewS
       {compact && (
         <div role="group" aria-label="View" inert={approving} className="mx-3 my-2 flex flex-none flex-wrap gap-0.5 @max-[18rem]:mx-[8px] rounded-lg bg-muted p-0.5">
           {([['Side note', 'notes'], ['Resume', 'resume'], ...(sides ? [['Side-by-side', 'both'] as const] : [])] as const).map(([label, v]) => (
-            <Button key={v} variant="ghost" aria-pressed={seg === v} className={cn(VIEW, PRESSED)} onClick={() => look(v)}>{label}</Button>
+            <Button key={v} variant="ghost" aria-pressed={seg === v} className={cn(VIEW, PRESSED, v === 'notes' && source.waiting && 'h-auto min-h-11 whitespace-normal')} onClick={() => look(v)}>{v === 'notes' && source.waiting ? `${label} and ${plural(source.waiting, 'fact')}` : label}</Button>
           ))}
         </div>
       )}

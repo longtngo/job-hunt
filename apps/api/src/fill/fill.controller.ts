@@ -19,7 +19,7 @@ const FillField = z.object({
 // The title is the page's: cut, never refused.
 const Page = z.object({ pageUrl: z.string().max(8000), frameUrl: z.string().max(8000).optional(), title: z.string().optional() });
 const Moved = Page.extend({ attached: z.literal(true).optional(), on: z.number().int().positive().optional() });
-const FillBody = Page.extend({ jobId: z.number().int().positive().optional(), resume: z.enum(['job', 'general']).optional(), attached: z.literal(true).optional(), fields: z.array(FillField),
+const FillBody = Page.extend({ jobId: z.number().int().positive().optional(), resume: z.enum(['job', 'general']).optional(), attached: z.literal(true).optional(), drafts: z.literal(true).optional(), fields: z.array(FillField),
   // For the log only (backlog 5): what the reader could not read, never in the page's words. One it does not know refuses no form.
   gaps: z.array(z.object({ kind: z.enum(['list', 'choice', 'text', 'file', 'buttons']), required: z.boolean() })).max(200).optional().catch(undefined) });
 
@@ -67,6 +67,11 @@ export class FillController {
 
   @Get(':id') @Header('Cache-Control', 'no-store') get(@Param('id') id: string) {
     return this.fill.get(id);
+  }
+
+  // That essay again, without the context folders (backlog 300).
+  @Post(':id/plain') @HttpCode(200) @Header('Cache-Control', 'no-store') plain(@Param('id') id: string, @Body() body: unknown) {
+    return this.fill.plain(id, parse(z.strictObject({ field: z.string().min(1).max(100) }), body).field);
   }
 
   @Delete(':id') @HttpCode(204) stop(@Param('id') id: string) {

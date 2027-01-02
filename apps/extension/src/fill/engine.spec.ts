@@ -2840,3 +2840,135 @@ describe('what the form held when it was sent (backlog 287)', () => {
     expect(w.engine.note(all)!.answers.map((a) => a.value)).toEqual(['typed']);
   });
 });
+
+describe('a draft from the context folders (backlog 300)', () => {
+  const draft = (id: string, value = `Draft ${id}`): FillItem => ({ id, required: true, state: 'draft', value, files: [{ title: 'Notes', folder: 'work' }] });
+  /** Two essays: one lands as a draft in the ask's reply, the other from a poll. */
+  async function two(a: { maxLength?: number } = {}) {
+    const w = world({ id: 'a', kind: 'textarea', ...a }, { id: 'b', kind: 'textarea' });
+    w.answer = (f, n) => reply(`r${n}`, ...(n === 1 ? [draft('a'), pending('b', true)] : f.map((x) => ai(x.id))));
+    w.polled = { replies: [reply('r1', draft('a'), draft('b'))], gone: [], failed: [] };
+    await w.start();
+    await w.run(4_000);
+    return w;
+  }
+  const entry = (w: ReturnType<typeof world>, id: string) => w.engine.entries().find((e) => e.id === id)!;
+  const note = (w: ReturnType<typeof world>) => w.engine.note(() => true)?.answers.find((a) => a.label === 'Q a');
+
+  it('is not written from the first reply, a later poll, a retry or "write them"', async () => {
+    const w = await two();
+    void w.engine.retry();
+    void w.engine.more();
+    await w.run(4_000);
+    w.engine.stop();
+    void w.engine.retry();
+    await w.run(4_000);
+    expect([w.writes, w.value('a'), w.value('b'), w.states()]).toEqual([[], '', '', { a: 'draft', b: 'draft' }]);
+    expect(counts(w.engine.entries())).toMatchObject({ approve: 2, check: 0, left: 0 });
+    expect(allChecked(w.engine.entries())).toBe(false);
+  });
+
+  it('Fill it in writes it as checked; sent it is an AI answer, and Reset takes it out', async () => {
+    const w = await two();
+    await w.engine.approve('a', 'Draft a');
+    expect([w.value('a'), w.value('b'), w.state('a'), entry(w, 'a').approved]).toEqual(['Draft a', '', 'checked', 'as-is']);
+    expect(note(w)).toMatchObject({ value: 'Draft a', from: 'ai' });
+    expect(note(w)).not.toHaveProperty('changed');
+    await w.engine.undo();
+    expect(w.value('a')).toBe('');
+  });
+
+  it('a draft they edited is sent as changed by them', async () => {
+    const w = await two();
+    await w.engine.approve('a', 'My own words');
+    expect([w.value('a'), w.state('a')]).toEqual(['My own words', 'checked']);
+    expect(note(w)).toMatchObject({ value: 'My own words', from: 'ai', changed: true });
+  });
+
+  it('one made longer than the form takes is not written, and waits with its reason', async () => {
+    const w = await two({ maxLength: 20 });
+    await w.engine.approve('a', 'A draft that is now far too long');
+    expect([w.value('a'), w.state('a'), entry(w, 'a').why]).toEqual(['', 'draft', 'too-long']);
+    await w.engine.approve('a', 'Short enough');
+    expect([w.value('a'), w.state('a')]).toEqual(['Short enough', 'checked']);
+  });
+
+  it('what they type in the field themselves ends the draft, noticed on a redraw and on leaving the field', async () => {
+    const w = await two();
+    w.set('a', 'typed');
+    w.engine.refresh();
+    w.set('b', 'typed too');
+    w.engine.blur('b');
+    expect(w.states()).toEqual({ a: 'typed', b: 'typed' });
+    await w.engine.approve('a', 'Draft a');
+    expect(w.value('a')).toBe('typed');
+  });
+
+  it('a field left empty keeps its draft', async () => {
+    const w = await two();
+    w.engine.blur('a');
+    expect(w.state('a')).toBe('draft');
+  });
+
+  it('a page that does not take it leaves the draft waiting, with why', async () => {
+    const w = await two();
+    w.io.writeField.mockImplementationOnce(async () => 'refused');
+    await w.engine.approve('a', 'Draft a');
+    expect([w.state('a'), w.why('a'), entry(w, 'a').draft?.value]).toEqual(['draft', 'refused', 'Draft a']);
+  });
+
+  it('on a page that became another one nothing is written', async () => {
+    const w = await two();
+    w.page = 'greenhouse acme 2';
+    await w.engine.approve('a', 'Draft a');
+    expect([w.value('a'), w.writes]).toEqual(['', []]);
+  });
+
+  /** "Write it without my files" for `a`: the app writes it again and answers with it. */
+  async function plain(gives = true) {
+    const w = await two();
+    const io = w.io as EngineIo;
+    const asked: unknown[] = [];
+    io.plain = async (run, field) => (asked.push([run, field]), gives ? reply('r1', pending('a', true), draft('b')) : undefined);
+    w.polled = { replies: [reply('r1', ai('a', 'Plain a'), draft('b'))], gone: [], failed: [] };
+    void w.engine.writePlain('a');
+    await w.run(4_000);
+    expect(asked).toEqual([['r1', 'a']]);
+    return w;
+  }
+
+  it('without my files: the plain one goes in to be checked, and the draft can still replace it', async () => {
+    const w = await plain();
+    expect([w.value('a'), w.state('a'), entry(w, 'a').draft?.value]).toEqual(['Plain a', 'ai', 'Draft a']);
+    await w.engine.approve('a', 'Draft a');
+    expect([w.value('a'), w.state('a')]).toEqual(['Draft a', 'checked']);
+  });
+
+  it('a plain one they changed is not replaced', async () => {
+    const w = await plain();
+    w.set('a', 'Plain a, and mine');
+    await w.engine.approve('a', 'Draft a');
+    expect(w.value('a')).toBe('Plain a, and mine');
+  });
+
+  it('a plain one the app would not write leaves the draft waiting', async () => {
+    const w = await plain(false);
+    expect([w.value('a'), w.state('a'), w.why('a')]).toEqual(['', 'draft', 'app-failed']);
+  });
+
+  it('the page linked to another job drops a draft written for the one before', async () => {
+    const w = await two();
+    void w.engine.relink(false);
+    await w.run(0);
+    expect(w.asked(1)).toEqual(['a', 'b']);
+    expect(w.engine.entries().map((e) => e.draft)).toEqual([undefined, undefined]);
+    expect([w.value('a'), w.value('b')]).toEqual(['v-a', 'v-b']);
+  });
+
+  it('the bar is told that the folders could not be read', async () => {
+    const w = world({ id: 'a' });
+    w.answer = () => ({ ...reply('r1', ai('a')), foldersFailed: true });
+    await w.start();
+    expect(w.reports.at(-1)).toMatchObject({ foldersFailed: true });
+  });
+});

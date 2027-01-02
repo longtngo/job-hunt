@@ -6,6 +6,7 @@ import type { AiView } from '../fill/engine';
 import type { FillDo, Msg, SentDo } from '../messages';
 import { aiWords, TEXTS } from '../texts';
 import { barRoot, focusSpot, ICON, keepBarClear, onCornerPlaced, releaseBar, sendMessage } from './corner';
+import { DRAFT_CSS, draftFrame, grip, sizeBar, type Drafted } from './draft-view';
 import { LINK_CSS, linkNews, linkSpoken, picker, twoButtons, typeInto, type LinkActs, type LinkState } from './fill-link';
 import { registerSheet } from './look';
 import { atForm, sentSpecs, sentSpoken, sentStatus, type SentView } from './sent-bar';
@@ -13,14 +14,17 @@ import { holdEnter, OUR_HOSTS } from './submit-guard';
 import { raise, trusted, unwatch, watch } from './press-guard';
 import { submitButtons } from './submits';
 
-type BarEntry = { id: string; label: string; required: boolean; state: string; why?: string; unchecked?: boolean; basis?: string; taking?: boolean; reading?: boolean };
+type BarEntry = { id: string; label: string; required: boolean; state: string; why?: string; unchecked?: boolean; basis?: string; taking?: boolean; reading?: boolean; draft?: Drafted; approved?: string };
 type Job = { id: number; title: string; company: string; read?: string; /** Backlog 69: as in `FillJob`. */ standing?: string; other?: true; line?: string };
 /** One report of a run (fill/engine.ts), and the site the worker says it fills. */
 export type FillView = {
   name: 'fill';
   run: number;
   run_name: RunName;
-  counts: { check: number; left: number; optional: number; writing: number; /** Seen on the page and not read (backlog 5). */ unread?: number };
+  counts: { check: number; left: number; optional: number; writing: number; /** Seen on the page and not read (backlog 5). */ unread?: number; /** Drafts that wait for Fill it in (backlog 300). */ approve?: number };
+  foldersFailed?: true;
+  /** The tag of a draft was pressed on its field; `n` tells one press from the next. */
+  show?: { id: string; n: number };
   more: number;
   entries: BarEntry[];
   job?: Job;
@@ -193,7 +197,9 @@ function giveFocusBack(): void {
 /** One thing the bar holds. `k` keeps its element from draw to draw: a button that is rebuilt starts its 700 ms again. */
 export type Spec = {
   k: string;
-  tag?: 'div' | 'button' | 'details' | 'summary' | 'span' | 'input';
+  tag?: 'div' | 'button' | 'details' | 'summary' | 'span' | 'input' | 'iframe';
+  /** Once, on the element as it is made. */
+  bind?: (el: HTMLElement) => void;
   cls?: string;
   /** Words drawn by the sheet and named for a screen reader. */
   t?: string;
@@ -212,7 +218,13 @@ export type Spec = {
  * What the bar keeps of one run. `away`: nothing was free of the field with this key, so it is small until the field is
  * left; `keep`: the person opened it there all the same.
  */
-type Own = { /** The cursor goes to the reading's line, or to its button, once it is drawn. */ toAi?: boolean; toLink?: boolean; /** Closed by the person: nothing more of this run is drawn. */ closed?: boolean; run: number; small: boolean; list: number | undefined; answered?: number; last?: string; said?: string; adding?: boolean; away?: string; keep?: string; /** Update resume was pressed; then that the person came back from it. */ update?: 'open' | 'back'; /** The picker and what was last said of a link (backlog 69). */ link?: LinkState };
+type Own = { /** The cursor goes to the reading's line, or to its button, once it is drawn. */ toAi?: boolean; toLink?: boolean; /** Closed by the person: nothing more of this run is drawn. */ closed?: boolean; run: number; small: boolean; list: number | undefined; answered?: number; last?: string; said?: string; adding?: boolean; away?: string; keep?: string; /** Update resume was pressed; then that the person came back from it. */ update?: 'open' | 'back'; /** The picker and what was last said of a link (backlog 69). */ link?: LinkState;
+  /** The draft that is open, and since when (backlog 300). */
+  reading?: { id: string; at: number; ready?: boolean; failed?: boolean };
+  /** What the person made of each draft, kept over Close, and of which draft. */
+  edits?: Map<string, { of: string; text: string }>;
+  /** The drafts Fill it in and "without my files" were last pressed for, and the last press of the tag on a field. */
+  put?: string; plain?: string; shown?: number };
 let own: Own = { run: 0, small: false, list: undefined };
 let view: FillView | undefined;
 let sent: SentView | undefined;
@@ -230,8 +242,8 @@ const g = globalThis as { jhRaiseBar?: () => void; jhStripAt?: number; jhFrameEl
 
 const byKey = (k: string) => [...(bar?.querySelectorAll<HTMLElement>('[data-k]') ?? [])].find((x) => x.dataset['k'] === k);
 
-function fillDo(what: FillDo, id?: string): void {
-  send({ type: 'fill-do', what, ...(id !== undefined && { id }) });
+function fillDo(what: FillDo, id?: string, value?: string): void {
+  send({ type: 'fill-do', what, ...(id !== undefined && { id }), ...(value !== undefined && { value }) });
 }
 
 /** A press to the worker: one that was not taken says so in the bar, in the worker's words where it has them. */
@@ -456,6 +468,7 @@ function make(spec: Spec): HTMLElement {
   el.dataset['k'] = spec.k;
   if (spec.tag === 'button') (el as HTMLButtonElement).type = 'button';
   if (spec.press) el.addEventListener('click', onPress);
+  spec.bind?.(el);
   return el;
 }
 
@@ -516,11 +529,12 @@ function patch(parent: Element, specs: (Spec | false | undefined)[]): void {
 const toCheck = (e: BarEntry) => e.state === 'ai' || !!e.unchecked;
 const isOpen = (e: BarEntry) => e.required && (e.state === 'left' || e.state === 'cleared');
 /** What the list has at its top, in the order of the form. */
-const needs = (e: BarEntry) => toCheck(e) || isOpen(e) || e.state === 'unread' || e.state === 'writing' || e.state === 'stuck';
+const needs = (e: BarEntry) => e.state === 'draft' || toCheck(e) || isOpen(e) || e.state === 'unread' || e.state === 'writing' || e.state === 'stuck';
 const whyOf = (e: BarEntry) => (e.why === undefined ? undefined : ((TEXTS.listWhy as Record<string, string>)[e.why] ?? (TEXTS.why as Record<string, string>)[e.why]));
 /** The word of a list row. */
 function word(e: BarEntry): { word: string; tone: string } {
   if (e.state === 'stuck') return { word: TEXTS.tagStuck, tone: 'jh-left' };
+  if (e.state === 'draft') return { word: TEXTS.tagToApprove, tone: 'jh-ai' };
   if (e.state === 'unread') return { word: e.reading ? TEXTS.tagReading : TEXTS.tagUnread, tone: 'jh-left' };
   if (toCheck(e)) return { word: aiWords(e.basis).tag, tone: 'jh-ai' };
   if (e.state === 'writing') return { word: e.taking ? TEXTS.takingOut : TEXTS.starting, tone: 'jh-ai' };
@@ -548,6 +562,7 @@ function summary(v: FillView): string {
     case 'working':
       return TEXTS.onTheWay(v.entries.filter((e) => ['yours', 'ai', 'checked', 'edited'].includes(e.state)).length, c.writing);
     default:
+      if (c.approve) return TEXTS.toApprove(c.approve, c.check, c.left);
       if (c.check + c.left + c.writing > 0 || v.ai?.busy) return TEXTS.toCheck(c.check, c.left);
       return v.entries.some(unanswered) ? '' : c.unread ? TEXTS.notRead(c.unread) : TEXTS.allChecked;
   }
@@ -637,6 +652,101 @@ const line = (k: string, t: string, cls = 'jh-s', attrs?: Record<string, string>
 const btn = (k: string, label: string, press: () => void, more: Partial<Spec> = {}): Spec => ({ k, tag: 'button', own: label, press, ...more });
 const buttons = (k: string, ...kids: (Spec | false | undefined)[]): Spec | false => kids.some(Boolean) && { k, cls: 'jh-row', kids };
 
+/* ---------- a draft that used the context folders (backlog 300) ---------- */
+
+/** A second press of the same hand, on Read the draft or on the tag, lands on nothing that sends or writes. */
+const DRAFT_ARM_MS = 800;
+const waiting = (v: FillView) => v.entries.filter((e) => e.draft && ((e.state === 'draft' && (e.id !== own.put || !!e.why)) || e.state === 'left'));
+/** With the one from the resume alone in its place. */
+const other = (v: FillView) => v.entries.find((e) => e.draft && (e.state === 'ai' || e.state === 'checked') && !e.approved);
+/** The draft that is open, while it can still be filled in. */
+const openDraft = (v: FillView) => v.entries.find((e) => e.id === own.reading?.id && e.draft && ['draft', 'left', 'ai', 'checked'].includes(e.state) && !e.approved);
+const edited = (e: BarEntry) => {
+  const had = own.edits?.get(e.id);
+  return had && had.of === e.draft!.value ? had.text : e.draft!.value;
+};
+
+function readDraft(id: string): void {
+  // Open already: its frame has said that it is ready, and says so once.
+  if (own.reading?.id === id && !own.reading.failed) return void byKey('q')?.focus({ preventScroll: true });
+  own.reading = { id, at: performance.now() };
+  own.small = false;
+  own.list = own.away = undefined;
+  paint();
+  byKey('q')?.focus({ preventScroll: true });
+}
+
+function closeDraft(): void {
+  own.reading = undefined;
+  paint();
+  focusOn('read', 'sum');
+}
+
+const armed = () => performance.now() - own.reading!.at >= DRAFT_ARM_MS;
+
+function draftSpecs(e: BarEntry, head: Spec): (Spec | false | undefined)[] {
+  const reading = own.reading!;
+  const full = reading.ready === true && !!edited(e).trim();
+  const q: Spec = line('q', e.label, 'jh-t jh-sum jh-three', { tabindex: '-1', title: e.label });
+  return [
+    // No List here: the draft has the panel.
+    { ...head, kids: head.kids!.filter((k) => k && k.k !== 'list') },
+    { k: 'grip', tag: 'button', cls: 'jh-grip', attrs: { 'aria-label': TEXTS.resizeLabel, title: TEXTS.resizeTip }, bind: (el) => grip(el, () => bar!) },
+    own.said !== undefined && line('said', own.said, 'jh-t jh-err'),
+    q,
+    line('info', TEXTS.draftInfo),
+    reading.failed ? line('noframe', TEXTS.draftNoFrame, 'jh-t jh-err') : {
+      k: `frame:${e.id}`, tag: 'iframe', cls: 'jh-frame',
+      bind: (el) => draftFrame(el as HTMLIFrameElement, { text: edited(e), files: e.draft!.files }, {
+        ready: () => {
+          reading.ready = true;
+          paint();
+        },
+        failed: () => {
+          reading.failed = true;
+          paint();
+        },
+        edit: (text) => {
+          (own.edits ??= new Map()).set(e.id, { of: e.draft!.value, text });
+          paint();
+        },
+        escape: closeDraft,
+      }),
+    },
+    e.why !== undefined && e.state === 'draft' && line('why', (TEXTS.why as Record<string, string>)[e.why] ?? TEXTS.fillFailed, 'jh-t jh-err'),
+    buttons(
+      'acts',
+      btn('fill', TEXTS.fillIn, () => {
+        if (!armed() || !full) return;
+        own.put = e.id;
+        own.reading = undefined;
+        fillDo('draft', e.id, edited(e));
+        // The next one that waits opens in its place.
+        const next = view && waiting(view).find((x) => x.id !== e.id);
+        if (next) return readDraft(next.id);
+        paint();
+        focusOn('sum');
+      }, { cls: 'jh-pri', guard: ['q'], attrs: { 'aria-disabled': String(!full) } }),
+      (e.state === 'draft' || e.state === 'left') && btn('plain', TEXTS.writePlain, () => {
+        if (!armed()) return;
+        own.plain = e.id;
+        own.reading = undefined;
+        fillDo('draft-plain', e.id);
+        paint();
+        focusOn('sum');
+      }, { guard: ['q'] }),
+      btn('shut', TEXTS.close, closeDraft),
+    ),
+  ];
+}
+
+/** What is said of a draft in the panel, over the counts. */
+function draftNews(v: FillView): string | undefined {
+  const is = (id: string | undefined, state: string) => v.entries.some((e) => e.id === id && e.state === state);
+  if (is(own.plain, 'ai')) return TEXTS.plainDone;
+  return v.entries.some((e) => e.id === own.put && e.state === 'checked' && e.approved) ? TEXTS.filledIn : undefined;
+}
+
 function specs(v: FillView): (Spec | false | undefined)[] {
   const name = v.run_name;
   const settled = name !== 'undoing' && name !== 'undone' && name !== 'next-page';
@@ -654,6 +764,11 @@ function specs(v: FillView): (Spec | false | undefined)[] {
   const head: Spec = { k: 'head', cls: 'jh-head jh-row', kids: [{ k: 'icon', tag: 'span', own: '', icon: true }, title, list, minimise] };
   if (settled && own.link?.mode) return picker(own.link, v.job?.other ? v.job : undefined, !!own.adding, linkActs);
   if (name === 'next-page') return [head, buttons('acts', btn('start', TEXTS.fillThisPage, start, { cls: 'jh-pri', guard: [] }))];
+  const inPanel = settled ? openDraft(v) : undefined;
+  if (inPanel) return draftSpecs(inPanel, head);
+  const toApprove = settled ? waiting(v) : [];
+  const withFiles = settled && !toApprove.length ? other(v) : undefined;
+  const news = draftNews(v);
 
   const bad = trouble(v);
   const ai = settled ? aiLine(v) : undefined;
@@ -740,6 +855,8 @@ function specs(v: FillView): (Spec | false | undefined)[] {
     ),
     !!old && line('old-waits', TEXTS.resumeWaits),
     ...(reading || []),
+    !!news && line('news', news, 'jh-t'),
+    !!v.foldersFailed && line('folders', TEXTS.foldersFailed, 'jh-t jh-mid'),
     !!sum && { k: 'sum', cls: ai?.busy ? 'jh-t' : 'jh-t jh-sum', t: sum, attrs: { tabindex: '-1' } },
     settled && refusedOnes > 0 && v.ai?.note !== 'refused' && line('nottaken', TEXTS.notTaken(refusedOnes)),
     settled && name !== 'working' && !ai?.busy && !ai?.again && !!v.counts.unread && sum !== TEXTS.notRead(v.counts.unread) && line('unread-q', TEXTS.notRead(v.counts.unread)),
@@ -747,7 +864,9 @@ function specs(v: FillView): (Spec | false | undefined)[] {
     buttons(
       'acts',
       (name === 'working' || ai?.busy) && btn('stop', TEXTS.stop, () => send({ type: 'fill-stop' }), { guard: [] }),
-      settled && name !== 'working' && v.counts.check + v.counts.left + (ai?.busy ? 0 : (v.counts.unread ?? 0)) > 0 &&
+      toApprove.length > 0 && btn('read', TEXTS.readDraft, () => readDraft(toApprove[0].id), { cls: 'jh-pri', guard: [] }),
+      !!withFiles && btn('read', TEXTS.readFilesDraft, () => readDraft(withFiles.id), { guard: [] }),
+      settled && !toApprove.length && name !== 'working' && v.counts.check + v.counts.left + (ai?.busy ? 0 : (v.counts.unread ?? 0)) > 0 &&
         btn('next', v.counts.check ? TEXTS.nextCheck : TEXTS.nextYou, () => nextOne(view!), { cls: bad || old || ask?.resume || ask?.link || link?.failed ? '' : 'jh-pri' }),
       settled && v.entries.length > 0 &&
         btn('undo', TEXTS.reset, () => fillDo('undo'), { attrs: { 'aria-label': TEXTS.resetLabel, title: TEXTS.resetTip }, guard: [] }),
@@ -787,7 +906,7 @@ function spoken(v: FillView): string {
   const resume = v.entries.some((e) => e.state === 'left' && e.why === 'no-file');
   const picking = linkSpoken(own.link);
   if (picking) return picking;
-  return [own.said, trouble(v)?.text, v.run_name !== 'undoing' && v.run_name !== 'undone' ? aiLine(v)?.text : undefined, resume ? TEXTS.why['no-file'] : undefined, summary(v), v.counts.unread && !v.ai?.busy && !aiLine(v)?.again && v.run_name !== 'working' && v.run_name !== 'undoing' && v.run_name !== 'undone' && summary(v) !== TEXTS.notRead(v.counts.unread) ? TEXTS.notRead(v.counts.unread) : undefined].filter(Boolean).join(' ');
+  return [own.said, draftNews(v), v.foldersFailed ? TEXTS.foldersFailed : undefined, trouble(v)?.text, v.run_name !== 'undoing' && v.run_name !== 'undone' ? aiLine(v)?.text : undefined, resume ? TEXTS.why['no-file'] : undefined, summary(v), v.counts.unread && !v.ai?.busy && !aiLine(v)?.again && v.run_name !== 'working' && v.run_name !== 'undoing' && v.run_name !== 'undone' && summary(v) !== TEXTS.notRead(v.counts.unread) ? TEXTS.notRead(v.counts.unread) : undefined].filter(Boolean).join(' ');
 }
 
 function paint(): void {
@@ -797,7 +916,9 @@ function paint(): void {
   const held = root.activeElement !== null && bar.contains(root.activeElement);
   const small = isSmall();
   bar.classList.toggle('jh-small', small);
-  const open = v ? v.counts.check + v.counts.left + (v.counts.unread ?? 0) : 0;
+  // The draft is gone from under us: the person's next press starts from the counts.
+  if (v && own.reading && !openDraft(v)) own.reading = undefined;
+  const open = v ? v.counts.check + v.counts.left + (v.counts.unread ?? 0) + (v.counts.approve ?? 0) : 0;
   const shown: (Spec | false | undefined)[] = s
     ? small ? [btn('show', TEXTS.appName, () => {
         sentOwn.small = false;
@@ -816,6 +937,7 @@ function paint(): void {
     : specs(v!);
   // The live region stays first and is never rebuilt.
   patch(bar, [{ k: 'say', cls: 'jh-say', attrs: { 'aria-live': 'polite' } }, ...shown]);
+  sizeBar(bar, !!byKey('grip'));
   const find = byKey('find') as HTMLInputElement | undefined;
   typeInto(find && { el: find, root, key: pickerKey, input: () => {
     picked()!.q = find.value;
@@ -914,7 +1036,7 @@ function settle(): void {
     if (view || sent) return paint();
   }
   // The person is in our own list, not in the field: it stays whole.
-  const picking = !!picked()?.mode;
+  const picking = !!picked()?.mode || !!own.reading;
   const small = isSmall();
   /** `strict`: off what stays on screen too, at full size. */
   const place = (strict: boolean): boolean =>
@@ -972,6 +1094,11 @@ function watchPage(): void {
     // A page's own made-up Escape could only close our list or card.
     if (e.key !== 'Escape') return;
     if (sent) return;
+    if (view && own.reading && !isSmall()) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return closeDraft();
+    }
     if (!view) {
       if (bar?.dataset['card'] !== 'error' || bar.style.display === 'none' || g.jhStripAt !== undefined) return;
       return dismiss();
@@ -1005,7 +1132,7 @@ function open(): HTMLElement {
   const root = barRoot();
   if (!sheet) {
     sheet = new CSSStyleSheet();
-    sheet.replaceSync(CSS + LINK_CSS);
+    sheet.replaceSync(CSS + LINK_CSS + DRAFT_CSS);
     registerSheet(sheet);
   }
   if (!root.adoptedStyleSheets.includes(sheet)) root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
@@ -1046,6 +1173,9 @@ function showRun(v: FillView): void {
     return;
   }
   view = v;
+  const tag = v.show && v.show.n !== own.shown ? v.show : undefined;
+  own.shown = v.show?.n;
+  if (tag) return readDraft(tag.id);
   paint();
 }
 
@@ -1179,6 +1309,8 @@ function report(s: Record<string, unknown>, name: RunName): FillView {
     ...(o.framed && { framed: true }),
     ...(typeof o.site === 'string' && { site: o.site }),
     ...(o.ai && { ai: o.ai }),
+    ...(o.foldersFailed && { foldersFailed: true }),
+    ...(o.show && { show: o.show }),
   };
 }
 

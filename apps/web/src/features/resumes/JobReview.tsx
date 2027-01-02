@@ -5,16 +5,15 @@ import { notFound } from '@/api/client';
 import { jobResumeKey } from '@/api/hooks';
 import { Button } from '@/components/ui/button';
 import { useDrafts } from '@/lib/drafts';
-import { shortDate } from '@/lib/format';
+import { plural, shortDate } from '@/lib/format';
 import { useCompact } from '@/lib/use-compact';
+import { BOX, FoundFacts, openFacts } from './FoundFacts';
 import { message } from './GeneralResume';
 import { useJobSource, useJobUndo, useKeepApproved } from './job-source';
 import { ACT } from './LineEditor';
 import { hasWords } from './wording-drafts';
 import { named } from './status';
 import { WordingReview } from './WordingReview';
-
-const BOX = 'mb-3 grid justify-items-start gap-2 rounded-xl border px-3 py-2.5 wrap-anywhere';
 
 /** The full-window review of one job's resume (backlog 248). `from`: it was opened on the Resumes page; else Back names the company.
  * `onOpen`: opens this window again, for a message's Undo once it has closed. */
@@ -60,11 +59,13 @@ export function JobReview({ jobId, from, onClose, onOpen, onOpenJob, onCareer }:
 
   const approved = () => {
     onClose();
-    undoIt('Approved.', 'Approve undone.', "Couldn't undo the approval.", () => onOpen(jobId));
+    const left = openFacts(view);
+    undoIt(left ? `Approved. ${plural(left, 'fact')} from your files not used.` : 'Approved.', 'Approve undone.', "Couldn't undo the approval.", () => onOpen(jobId));
   };
   const same = view?.same;
   const boxes = (
     <>
+      {view && <FoundFacts jobId={jobId} view={view} onAnswered={() => { if (source.approve.error) source.approve.reset(); }} />}
       {same && (
         <div className={BOX}>
           <p className="font-semibold">You already applied to {view.company} on {shortDate(same.at)}</p>

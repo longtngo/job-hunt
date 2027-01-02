@@ -1,4 +1,4 @@
-import { AddServer, DeleteServer, MCP_FEATURES, PatchServer, ProbeBody, parseCommand } from './mcp';
+import { foldersOnly, AddServer, DeleteServer, MCP_FEATURES, PatchServer, ProbeBody, parseCommand } from './mcp';
 
 describe('parseCommand', () => {
   it('splits plain words', () => {
@@ -27,8 +27,8 @@ describe('parseCommand', () => {
 });
 
 describe('schemas', () => {
-  it('lists the chat', () => {
-    expect(MCP_FEATURES.map((f) => f.id)).toEqual(['chat']);
+  it('lists the parts of the app; all but the chat use the context folders only', () => {
+    expect(MCP_FEATURES.map((f) => [f.id, foldersOnly(f.id)])).toEqual([['chat', false], ['essay', true], ['resume', true]]);
   });
   it('AddServer is strict and discriminated', () => {
     expect(AddServer.safeParse({ kind: 'custom', name: 'n', command: 'a' }).success).toBe(true);
@@ -38,7 +38,6 @@ describe('schemas', () => {
   });
   it('PatchServer rejects unknown keys and features', () => {
     expect(PatchServer.safeParse({ enabled: true, features: ['chat'] }).success).toBe(true);
-    expect(PatchServer.parse({ features: ['essay', 'chat'] })).toEqual({ features: ['chat'] }); // a tab from before Apply for me went
     expect(PatchServer.safeParse({ features: ['nope'] }).success).toBe(false);
     expect(PatchServer.safeParse({ id: 3 }).success).toBe(false);
     expect(PatchServer.safeParse({ include: ['a'] }).success).toBe(false); // roots carry include now

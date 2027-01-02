@@ -82,7 +82,7 @@ test('AI tools: add a second context folder through the UI, tick it, remove it w
   await page.getByRole('button', { name: '+ Add context folder' }).click();
   await page.getByLabel('Context folder', { exact: true }).fill(cents);
   await page.getByRole('button', { name: 'Find folders' }).click();
-  await expect(page.getByLabel('essays')).toBeChecked();
+  await expect(page.getByRole('checkbox', { name: 'essays' })).toBeChecked();
   await page.getByRole('button', { name: 'Add folder' }).click();
   await expect(page.getByText('Your files in 2 folders, read-only.')).toBeVisible();
   await expect(page.getByText(cents, { exact: true })).toBeVisible();

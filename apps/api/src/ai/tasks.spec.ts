@@ -22,7 +22,7 @@ const reply = (text: string) => ({
   warnings: [],
 });
 const modelsOf = (m: MockLanguageModelV4) =>
-  ({ parse: () => m, screen: () => m, client: () => m, research: () => m, pay: () => m, score: () => m, round: () => m, learn: () => m, search: () => m, match: () => m, posts: () => m, skillList: () => m, skillMatch: () => m, reportSkills: () => m, careerRead: () => m, careerCompare: () => m, resumeWording: () => m, jobResume: () => m, resumeAsk: () => m, formRead: () => m, applyMap: () => m, applyEssay: () => m, chat: () => m });
+  ({ parse: () => m, screen: () => m, client: () => m, research: () => m, pay: () => m, score: () => m, round: () => m, learn: () => m, search: () => m, match: () => m, posts: () => m, skillList: () => m, skillMatch: () => m, reportSkills: () => m, careerRead: () => m, careerCompare: () => m, resumeWording: () => m, jobResume: () => m, resumeAsk: () => m, resumeFacts: () => m, formRead: () => m, applyMap: () => m, applyEssay: () => m, chat: () => m });
 
 describe('runTask', () => {
   it('returns the parsed output, the model id, and sends maxRetries 0 plus an abort signal', async () => {
@@ -136,7 +136,7 @@ describe('runTask', () => {
   it('uses the model of the requested task only', async () => {
     const a = new MockLanguageModelV4({ modelId: 'a', doGenerate: reply('{"a":"1"}') });
     const b = new MockLanguageModelV4({ modelId: 'b', doGenerate: reply('{"a":"2"}') });
-    const models = { parse: () => a, screen: () => a, client: () => a, research: () => b, pay: () => a, score: () => a, round: () => a, learn: () => a, search: () => a, match: () => a, posts: () => a, skillList: () => a, skillMatch: () => a, reportSkills: () => a, careerRead: () => a, careerCompare: () => a, resumeWording: () => a, jobResume: () => a, resumeAsk: () => a, formRead: () => a, applyMap: () => a, applyEssay: () => a, chat: () => a };
+    const models = { parse: () => a, screen: () => a, client: () => a, research: () => b, pay: () => a, score: () => a, round: () => a, learn: () => a, search: () => a, match: () => a, posts: () => a, skillList: () => a, skillMatch: () => a, reportSkills: () => a, careerRead: () => a, careerCompare: () => a, resumeWording: () => a, jobResume: () => a, resumeAsk: () => a, resumeFacts: () => a, formRead: () => a, applyMap: () => a, applyEssay: () => a, chat: () => a };
     expect((await runTask(models, 'research', 'p', schema, live())).model).toBe('b');
     expect(a.doGenerateCalls).toHaveLength(0);
   });
@@ -164,6 +164,7 @@ describe('models', () => {
       resumeWording: [],
       jobResume: [],
       resumeAsk: [],
+      resumeFacts: [],
       formRead: [],
       applyMap: [],
       applyEssay: [],

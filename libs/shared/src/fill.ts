@@ -8,6 +8,9 @@ export type LeftWhy = 'you' | 'pay' | 'consent' | 'voluntary' | 'secret' | 'othe
   /** Which resume goes in is a question to the user: nothing that depends on it is filled (backlog 249). */
   | 'needs-resume';
 
+/** A file of the context folders, as the person knows it. `day`: the date in its name or folder, `yyyy-mm-dd`. */
+export type FileRef = { title: string; folder: string; day?: string };
+
 export type FillItem = { id: string; required: boolean } & (
   | ({ state: 'fill'; value: string; option?: number; quote?: string } & (
       | { from: 'details' | 'ai'; basis?: never; saved?: never }
@@ -16,6 +19,9 @@ export type FillItem = { id: string; required: boolean } & (
       /** The user's saved answer to the question `saved`, to be checked. */
       | { from: 'ai'; basis: 'saved'; saved: string }))
   | { state: 'file'; name: string; base64: string }
+  /** An essay that used the context folders (backlog 300): the person reads it, and may change it, before it goes in the page. Sent only to an
+   * extension that says it can show one. */
+  | { state: 'draft'; value: string; files: FileRef[] }
   | { state: 'pending'; essay: boolean }
   | { state: 'left'; why: LeftWhy; aimed?: true }
   | { state: 'keep' }
@@ -52,4 +58,5 @@ export type SentForm = { id: number; at: string; state: 'open' | 'sent'; by?: 's
 export type ReadRefused = 'page' | 'form' | 'site' | 'busy' | 'long';
 /** A reading of the form's outline (backlog 5), as the extension polls it. */
 export type FormReading = { id: string; state: 'reading' } | { id: string; state: 'done'; questions: FormReadOutput['questions']; aimedAtAi: string[] } | { id: string; state: 'failed' } | { refused: ReadRefused };
-export type FillReply = { resume?: FillResumeInfo; id: string; job: FillJob | null; maybe?: FillMaybe; items: FillItem[] };
+/** `foldersFailed`: the context folders could not be read, so an essay was written without them. */
+export type FillReply = { foldersFailed?: true; resume?: FillResumeInfo; id: string; job: FillJob | null; maybe?: FillMaybe; items: FillItem[] };

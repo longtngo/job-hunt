@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { onlineManager, type QueryClient, keepPreviousData, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
-import { copy, localDay, type ApplyDetails, endedBy, type Ending, type ExtensionPairing, type AutoDismiss, type DupAuto, type BreakdownKey, type CareerEdit, type CareerPatch, type CareerView, type CompanyInfo, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobRef, type JobPicks, type JobSummary, type LinkResult, type JobsData, LISTED_MAX, type LastCheck, type LearningData, type PostCheckData, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView, type JobSkills, type SkillsData, type SkillsPatch, type FoundSkill, type ReportFolderPatch, type ReportSkillsStatus, type GeneralView, working, type WordingPut, type WordingView, type JobResumeAsked, type JobResumePut, type JobResumeRow, type JobResumeView, type ResumeCleanup } from '@jh/shared';
+import { copy, localDay, type ApplyDetails, endedBy, type Ending, type ExtensionPairing, type AutoDismiss, type DupAuto, type BreakdownKey, type CareerEdit, type CareerPatch, type CareerView, type CompanyInfo, type CreateJobsResult, type CreateManualResult, type JobDetail, type JobRef, type JobPicks, type JobSummary, type LinkResult, type JobsData, LISTED_MAX, type LastCheck, type LearningData, type PostCheckData, type LinkedinIntegration, type ManualJobInput, type Outcome, type Preferences, type ProfileData, type RoundInput, type RoundPatch, type RunKind, type RunRow, SCORE_KEYS, type SavedAnswer, type SavedAnswerInput, type Status, type YourScores, type YourScoresPatch, type ViewFrame, type SearchesData, type SearchHitView, type SearchInput, type SearchRunsData, type SearchView, type ActivityData, type AddServer, type McpServerView, type PatchServer, type ReportsFolder, type ReportsRootView, type JobSkills, type SkillsData, type SkillsPatch, type FoundSkill, type ReportFolderPatch, type ReportSkillsStatus, type GeneralView, working, type WordingPut, type WordingView, type JobResumeAsked, type JobResumePut, type FolderFactAnswer, type JobResumeRow, type JobResumeView, type ResumeCleanup } from '@jh/shared';
 import { saveWords, toast, forgetUndo, unsay } from '@/lib/messages';
 import { useMounted } from '@/lib/use-mounted';
 import { api, apiBlob, ApiError, DOWN, noAnswer, notFound } from './client';
@@ -770,7 +770,7 @@ export const downloadWording = (as: As) => saveFile(`${WORDING_PATH}/pdf?as=${as
 /** A resume for one job (backlog 248). The list's key is the views' prefix: invalidate it `exact`. */
 const JOB_RESUMES = ['resumes', 'jobs'];
 export const jobResumeKey = (jobId: number) => [...JOB_RESUMES, jobId];
-export const useJobResume = (jobId: number) => useQuery({ queryKey: jobResumeKey(jobId), queryFn: () => api<JobResumeView>('GET', `resumes/jobs/${jobId}`), refetchInterval: (q) => (q.state.data?.state === 'making' || q.state.data?.asking ? 2000 : false) });
+export const useJobResume = (jobId: number) => useQuery({ queryKey: jobResumeKey(jobId), queryFn: () => api<JobResumeView>('GET', `resumes/jobs/${jobId}`), refetchInterval: (q) => (q.state.data?.state === 'making' || q.state.data?.asking || q.state.data?.looking ? 2000 : false) });
 export const useJobResumes = (on: boolean) => useQuery({ queryKey: JOB_RESUMES, enabled: on, queryFn: () => api<JobResumeRow[]>('GET', 'resumes/jobs'), refetchInterval: (q) => (q.state.data?.some((r) => r.state === 'making') ? 2000 : false) });
 export const approvedNews = (jobId: number) => `approved-${jobId}`;
 /** One write at a time per job (`isMutating({ mutationKey: ['job-resume', id] })` says one is out); each answers with the job's view.
@@ -784,7 +784,9 @@ function useJobResumeWrite<V>(jobId: number, fn: (v: V) => Promise<JobResumeView
     onMutate: () => qc.cancelQueries({ queryKey: key, exact: true }),
     // Refused as gone or changed: what is on screen is behind.
     onError: (e) => { if (e instanceof ApiError && (e.status === 409 || e.status === 404)) for (const k of [key, JOB_RESUMES]) void qc.invalidateQueries({ queryKey: k, exact: true }); },
-    onSuccess: (r, v) => {
+    onSuccess: async (r, v) => {
+      // A poll sent while this was out would bring the old view back over this one.
+      await qc.cancelQueries({ queryKey: key, exact: true });
       if (ends) { unsay(approvedNews(jobId)); forgetUndo(approvedNews(jobId)); }
       qc.setQueryData(key, r);
       void qc.invalidateQueries({ queryKey: JOB_RESUMES, exact: true });
@@ -794,6 +796,14 @@ function useJobResumeWrite<V>(jobId: number, fn: (v: V) => Promise<JobResumeView
 }
 /** make, stop, reopen, keep: no body. */
 export const useJobResumeAct = (jobId: number, act: 'make' | 'stop' | 'reopen' | 'keep') => useJobResumeWrite(jobId, () => api<JobResumeView>('POST', `resumes/jobs/${jobId}/${act}`), undefined, act === 'reopen');
+/** Backlog 300: look in the context folders for this resume, or stop. */
+export const useLookInFolders = (jobId: number, act: 'look' | 'stop') => useJobResumeWrite(jobId, () => api<JobResumeView>('POST', `resumes/jobs/${jobId}/facts/${act}`));
+/** Yes, "Leave it out" (`no`) or its Undo (null) on a found fact. A Yes, and its Undo, writes the record. */
+export function useAnswerFact(jobId: number) {
+  const qc = useQueryClient();
+  return useJobResumeWrite(jobId, ({ fact, answer }: { fact: string; answer: FolderFactAnswer['answer'] }) =>
+    api<JobResumeView>('PUT', `resumes/jobs/${jobId}/facts/${fact}`, { updatedAt: qc.getQueryData<JobResumeView>(jobResumeKey(jobId))!.review!.updatedAt!, answer }), () => true);
+}
 /** The body is made when its turn comes, from the view as it then is. A + , a x, an Undo or a Yes writes outside the draft. */
 export function usePutJobResume(jobId: number) {
   const qc = useQueryClient();

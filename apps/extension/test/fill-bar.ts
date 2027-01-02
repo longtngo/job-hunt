@@ -10,7 +10,9 @@ import { launchWithExtension, type Harness } from './harness';
 /** Pictures for a person to look at, written only when asked for. */
 export const SHOTS = process.env.JH_SHOTS;
 
-export type Answer = string | { ai: string; quote?: string; /** A long answer: pending in the ask's own reply, as the app's are. */ draft?: true } | 'pending' | { left: string };
+export type Answer = string | { ai: string; quote?: string; /** A long answer: pending in the ask's own reply, as the app's are. */ draft?: true } | 'pending' | { left: string }
+  /** An essay that used the context folders: pending, then a draft. `plain`: what it comes to without them. */
+  | { files: { title: string; folder: string; day?: string }[]; text: string; plain: string };
 export type Job = { id: number; title: string; company: string; read: 'ready' | 'reading' | 'failed'; standing?: string; other?: true; line?: string };
 
 export async function fakeApp() {
@@ -34,6 +36,9 @@ export async function fakeApp() {
     /** The picker's list, and the links sent: each answers with the next change and makes the pick the page's job. */
     picks: { company: null, near: [], rest: [] } as JobPicks,
     linked: [] as { path: string; body: Record<string, unknown> }[],
+    /** What each ask said it can show, and the essays asked again without the context folders. */
+    drafts: [] as unknown[],
+    plain: [] as string[],
     /** The fields of each ask. */
     fields: [] as Record<string, unknown>[][],
     /** The AI's readings (backlog 5): what was sent, and what it says by then ('wait': nothing yet). Without one a reading is refused. */
@@ -49,6 +54,10 @@ export async function fakeApp() {
     if (a === 'pending') return { ...base, state: 'pending' };
     if (typeof a === 'string') return { ...base, state: 'fill', value: a, from: 'details' };
     if ('ai' in a && a.draft && asked) return { ...base, state: 'pending', essay: true };
+    if ('files' in a) {
+      if (asked) return { ...base, state: 'pending', essay: true };
+      return state.plain.includes(f.id) ? { ...base, state: 'fill', value: a.plain, from: 'ai' } : { ...base, state: 'draft', value: a.text, files: a.files };
+    }
     if ('left' in a) return { ...base, state: 'left', why: a.left };
     return { ...base, state: 'fill', value: a.ai, from: 'ai', quote: a.quote };
   };
@@ -91,6 +100,11 @@ export async function fakeApp() {
         return json(200, { change: state.linked.length, off: !pick });
       }
       if (path.startsWith('/api/fill/sent')) return json(200, path.endsWith('/undo') ? {} : { none: true });
+      const again = /^\/api\/fill\/(run-\d+)\/plain$/.exec(path)?.[1];
+      if (again) {
+        state.plain.push((body as { field?: string }).field!);
+        return json(200, { id: again, job: state.job, items: (runs.get(again) ?? []).map((f) => item(f, f.id === state.plain.at(-1))) });
+      }
       let id = path.split('/').pop()!;
       const resume = req.method === 'POST' ? state.resume?.(body.resume) : undefined;
       if (req.method === 'POST') {
@@ -98,6 +112,7 @@ export async function fakeApp() {
         runs.set(id, body.fields!);
         state.asked.push(body.fields!.length);
         state.fields.push(body.fields!);
+        state.drafts.push((body as { drafts?: unknown }).drafts);
         state.sentResume.push(body.resume);
         if (!body.fields!.length && state.reads.length) state.job = { id: 3, title: 'Engineer', company: 'Acme', read: state.reads.length > 1 ? state.reads.shift()! : state.reads[0] };
       }
@@ -108,7 +123,7 @@ export async function fakeApp() {
   state.origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return {
     state,
-    reset: () => Object.assign(state, { status: undefined, job: null, maybe: undefined, resume: undefined, sentResume: [], reads: [], added: [], asked: [], slow: 0, picks: { company: null, near: [], rest: [] }, linked: [], fields: [], readings: [], onRead: undefined, stopped: [] }),
+    reset: () => Object.assign(state, { status: undefined, job: null, maybe: undefined, resume: undefined, sentResume: [], drafts: [], plain: [], reads: [], added: [], asked: [], slow: 0, picks: { company: null, near: [], rest: [] }, linked: [], fields: [], readings: [], onRead: undefined, stopped: [] }),
     close: async () => {
       server.closeAllConnections();
       await new Promise<void>((r) => server.close(() => r()));

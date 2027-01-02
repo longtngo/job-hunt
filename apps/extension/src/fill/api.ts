@@ -38,6 +38,13 @@ export async function postFill(target: Target, body: unknown, { f = fetch, ms = 
   return res.ok && isReply(json) ? { ok: true, reply: json } : { ok: false, why: 'failed' };
 }
 
+/** That essay again without the context folders (backlog 300): the run as it now stands. */
+export async function postPlain(target: Target, id: string, field: string, { f = fetch, ms = READ_TIMEOUT_MS }: Opts = {}): Promise<FillReply | undefined> {
+  const res = await call(target, `/${encodeURIComponent(id)}/plain`, { method: 'POST', body: JSON.stringify({ field }) }, ms, f);
+  const json: unknown = res?.ok ? await res.json().catch(() => null) : null;
+  return isReply(json) ? json : undefined;
+}
+
 /** 'gone': the app no longer holds the run (30 minutes, a restart). Anything else that is not a reply may be tried again. */
 export async function getFill(target: Target, id: string, { f = fetch, ms = READ_TIMEOUT_MS }: Opts = {}): Promise<FillReply | 'gone' | 'failed'> {
   const res = await call(target, `/${encodeURIComponent(id)}`, { method: 'GET' }, ms, f);

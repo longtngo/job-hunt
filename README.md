@@ -128,7 +128,7 @@ Apply for me, an agent that filled and sent applications in its own browser, was
 
 ## AI tools (MCP)
 
-Settings, AI tools lets the Side chat draw on your own notes and reports in **context folders**: you choose the folders, and the AI can search and read the `.md`, `.markdown` and `.txt` files in them, never change them. Emails, phone numbers, ticket ids, IP addresses, tokens and passwords are hidden before the AI sees any text. Nothing has to be installed. Other MCP servers can be added there too. Each source is switched on for the chat there; the Side chat can also search the web. My skills reads the context folders for skills when you press it, whatever the ticks say.
+Settings, AI tools lets the Side chat, essay drafts and the resume maker draw on your own notes and reports in **context folders**: you choose the folders, and the AI can search and read the `.md`, `.markdown` and `.txt` files in them, never change them. Emails, phone numbers, ticket ids, IP addresses, tokens and passwords are hidden before the AI sees any text. Nothing has to be installed. Other MCP servers can be added there too. Each source is switched on for the chat there; the Side chat can also search the web. Essays and the resume maker use the context folders only, each with its own switch. A draft that used your files waits for your approval before it goes in the page, and a fact found in them is added to My career only when you say yes. My skills reads the context folders for skills when you press it, whatever the ticks say.
 
 ## Environment
 

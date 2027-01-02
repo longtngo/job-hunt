@@ -308,7 +308,7 @@ describe('AiToolsPage', () => {
   it('empty text', async () => {
     serve([]);
     await show();
-    expect((await screen.findByText(/^No tools yet\./)).textContent).toBe('No tools yet. Add context folders, and the chat can use your own work in its answers.');
+    expect((await screen.findByText(/^No tools yet\./)).textContent).toBe('No tools yet. Add context folders, and the chat, essay drafts and the resume maker can use your own work.');
     expect(screen.getByRole('button', { name: 'Add a tool' }).getAttribute('data-variant')).toBe('default');
   });
 
@@ -1286,6 +1286,35 @@ describe('AiToolsPage', () => {
     expect(screen.getByRole('switch', { name: 'Chat may use Context folders' }).getAttribute('aria-disabled')).not.toBe('true');
     fireEvent.click(screen.getByRole('switch', { name: 'Chat may use Context folders' }));
     await waitFor(() => expect(body).toEqual({ features: ['chat'] }));
+  });
+
+  const rows = () => screen.getAllByRole('switch').map((e) => e.getAttribute('aria-label')!).filter((n) => n.includes(' may use '));
+  const ONLY = 'Essays and the resume maker use context folders only.';
+  it('grid, only context folders: one row per part, and Essays’ switch adds essay', async () => {
+    serve([reports()]);
+    let body: unknown;
+    server.use(http.patch('*/api/ai-tools/servers/1', async ({ request }) => { body = await request.json(); return HttpResponse.json(reports()); }));
+    await show();
+    expect(await screen.findByText('Drafts can use your files. You approve those first.')).toBeTruthy();
+    expect(screen.getByText('Finds facts in your files. You add them to My career.')).toBeTruthy();
+    expect(rows()).toEqual(['Chat may use Context folders', 'Essays may use Context folders', 'Resume maker may use Context folders']);
+    expect(screen.queryByText(ONLY)).toBeNull();
+    fireEvent.click(sw('Essays may use Context folders'));
+    await waitFor(() => expect(body).toEqual({ features: ['chat', 'essay'] }));
+  });
+  it('grid with another tool: a switch per tool for the chat only, and says so', async () => {
+    serve([reports(), custom()]);
+    await show();
+    expect(await screen.findByText(ONLY)).toBeTruthy();
+    expect(rows()).toEqual(['Chat may use Context folders', 'Chat may use Notes search', 'Essays may use Context folders', 'Resume maker may use Context folders']);
+    expect(screen.getByRole('group', { name: 'Chat' })).toBeTruthy();
+    expect(screen.queryByRole('group', { name: 'Essays' })).toBeNull();
+  });
+  it('grid with no context folders: nothing for essays or the resume maker', async () => {
+    serve([custom()]);
+    await show();
+    expect(rows()).toEqual(['Chat may use Notes search']);
+    expect(screen.queryByText(ONLY)).toBeNull();
   });
 
   it('the switch patches enabled, and Remove deletes', async () => {

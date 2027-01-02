@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title></title>
+    <style>
+      /* The bar's look (content/fill-bar.ts). Light or dark is the panel's word, not this frame's own. */
+      :root { color-scheme: light; --card: #fff; --ink: #1f2a2e; --line: #d8dfdc; --soft: #5f6d73; --pine: #2f6b5e; }
+      :root.dark { color-scheme: dark; --card: #1a201f; --ink: #e2e8e6; --line: #34423f; --soft: #9aa8a4; --pine: #7fc2af; }
+      html, body { height: 100%; }
+      body { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 2px; box-sizing: border-box; background: var(--card); color: var(--ink); font: 13px/1.35 system-ui, sans-serif; overflow-wrap: anywhere; }
+      textarea { flex: 1; min-height: 72px; box-sizing: border-box; width: 100%; resize: none; padding: 8px; font: 13px/1.5 system-ui, sans-serif; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+      textarea:focus-visible, summary:focus-visible { outline: 2px solid var(--pine); outline-offset: -1px; }
+      summary, #only, .note { font-size: 12px; color: var(--soft); }
+      summary { cursor: pointer; }
+      p { margin: 0; }
+      ul { max-height: 64px; overflow: auto; margin: 4px 0 0; padding-left: 16px; }
+      li span { display: block; }
+    </style>
+  </head>
+  <body>
+    <textarea id="text" spellcheck="true"></textarea>
+    <details id="used"><summary id="sum"></summary><ul id="list"></ul></details>
+    <p id="only"></p>
+    <script type="module" src="./draft.ts"></script>
+  </body>
+</html>

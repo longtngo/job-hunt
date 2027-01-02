@@ -69,7 +69,7 @@ describe('the clean-up and Purge now (backlog 251)', () => {
     kit = foldKit({ handle: h, clock: { t: 1 } } as never);
     jobsSvc = new JobsService(h, { state: () => ({}) } as never, () => clock);
     printOf.mockReset().mockImplementation(async (r: { text: string }) => ({ pdf: Buffer.from(`AGAIN ${r.text}`), pages: 1 }));
-    svc = new JobResumeService(h, { printOf } as never, jobsSvc, {} as PipelineService, {} as never, () => clock, {} as never);
+    svc = new JobResumeService(h, { printOf } as never, jobsSvc, {} as PipelineService, {} as never, () => clock, {} as never, () => ({ servers: [], refused: false }));
     cleaner = new ResumeCleaner(h, svc, () => clock);
   });
   afterEach(() => {

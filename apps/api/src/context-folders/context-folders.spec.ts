@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Logger } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FolderSession, foldersIn, isFileName, nameOf, readFolderFile, whyNot, type ContextFolders } from './context-folders';
+import { FolderSession, FolderUse, fileRef, foldersIn, isFileName, nameOf, readFolderFile, whyNot, type ContextFolders } from './context-folders';
 import { rg } from './engine/rg';
 import { AiToolsModule } from '../ai-tools/ai-tools.module';
 import { alive, slowRg } from './engine/test/slow-rg';
@@ -267,5 +267,30 @@ describe('names', () => {
   it('only what may be read is a file\'s name', () => expect(['a.md', 'a.txt', 'a.markdown', 'a.MD', 'a', 'a.json'].map(isFileName)).toEqual([true, true, true, false, false, false]));
   it('a reading outside an answer has the same rules', async () => {
     expect(await why(readFolderFile(folders, 'reports/shut/s.md'))).toBe('not found');
+  });
+});
+
+describe('what reached the AI (backlog 300)', () => {
+  const after = async (work: (s: FolderSession) => Promise<unknown>) => {
+    const use = new FolderUse();
+    await work(new FolderSession(folders, 20, use)).catch(() => undefined);
+    return { any: use.any, failed: use.failed, files: use.files().map((f) => `${f.folder}: ${f.title}`).sort() };
+  };
+  it('a read file, a line shown by a search, and a list each count; a miss does not', async () => {
+    put('reports/atlas/a.md', '# Alpha notes\nneedle\n');
+    expect(await after((s) => s.read('reports/atlas/a.md'))).toEqual({ any: true, failed: false, files: ['reports/atlas: Alpha notes'] });
+    expect(await after((s) => s.search('needle', 'reports'))).toEqual({ any: true, failed: false, files: ['reports/atlas: a', 'reports/atlas: b'] });
+    expect(await after((s) => s.list('reports/atlas'))).toEqual({ any: true, failed: false, files: [] });
+    for (const miss of [(s: FolderSession) => s.search('nothing here'), (s: FolderSession) => s.read('reports/atlas/none.md'), (s: FolderSession) => s.read('reports/shut/s.md'), (s: FolderSession) => s.search('')])
+      expect(await after(miss)).toEqual({ any: false, failed: false, files: [] });
+  });
+  it('folders that are gone are a failure, not a miss', async () => {
+    rmSync(root, { recursive: true });
+    expect(await after((s) => s.search('needle', 'reports'))).toMatchObject({ any: false, failed: true });
+  });
+  it('a file is named by its heading or name, with the date of either its name or its folder', () => {
+    expect(fileRef('r/f/2026-03/2026-03-12/2026-03-12-x.md', 'X')).toEqual({ title: 'X', folder: 'r/f', day: '2026-03-12' });
+    expect(fileRef('r/f/2026-03-12/x.md')).toEqual({ title: 'x', folder: 'r/f', day: '2026-03-12' });
+    expect(fileRef('r/top.md')).toEqual({ title: 'top', folder: 'r' });
   });
 });

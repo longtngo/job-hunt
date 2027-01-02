@@ -752,6 +752,7 @@ describe('outside text is data', () => {
     careerCompare: [prompts.careerCompare({}, {})],
     resumeWording: [prompts.resumeWording({ lines: [], groups: [], missing: [] })],
     jobResume: [prompts.jobResume({ post: 'P', items: [], jobs: [], lines: [], terms: [], missing: [] })],
+    resumeFacts: [prompts.resumeFacts({ post: 'P', jobs: [], lines: [], calls: 8 })],
     resumeAsk: [prompts.resumeAsk({ request: 'R', post: 'P', jobs: [], lines: [] })],
   };
 

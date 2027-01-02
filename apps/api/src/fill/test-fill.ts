@@ -6,7 +6,8 @@ import { urlKey, type FillField, type Outdated } from '@jh/shared';
 import { MockLanguageModelV4 } from 'ai/test';
 import { eq } from 'drizzle-orm';
 import { vi } from 'vitest';
-import type { Models } from '../ai/models';
+import type { FoldersFor } from '../ai-tools/ai-tools.service';
+import type { FolderOpts, Models } from '../ai/models';
 import { SavedAnswers } from './saved-answers';
 import { openDb } from '../db/db';
 import { jobs, profile, runs } from '../db/schema';
@@ -61,6 +62,8 @@ export async function setup() {
     essayModel: {} as object,
     models: null as unknown as Models,
     applyEssay: vi.fn(),
+    /** What each essay call was given of the context folders. */
+    essayOpts: [] as (FolderOpts | undefined)[],
     /** How a job's own resume differs from the record. */
     outOfDate: vi.fn(async (): Promise<Outdated | null> => null),
     withFile: vi.fn(async (_jobId: number): Promise<void> => undefined),
@@ -69,6 +72,9 @@ export async function setup() {
     links: null as unknown as LinksService,
     jobs: null as unknown as JobsService,
     now: () => s.time,
+    /** The context folders an essay may use. */
+    folders: null as unknown as FoldersFor,
+    folderServers: { servers: [], refused: false } as ReturnType<FoldersFor>,
     /** A stored job at `url`; `read`: its read run's state, with a post when done. */
     job(url: string, read: 'done' | 'queued' | 'running' | 'failed' | null = 'done', description = DESCRIPTION) {
       const k = urlKey(url);
@@ -86,7 +92,8 @@ export async function setup() {
       rmSync(home, { recursive: true, force: true });
     },
   };
-  s.applyEssay.mockImplementation(() => model(s.essay, () => s.onEssay, s.essayModel));
+  s.folders = () => s.folderServers;
+  s.applyEssay.mockImplementation((o?: FolderOpts) => (s.essayOpts.push(o), model(s.essay, () => s.onEssay, s.essayModel)));
   s.models = { applyMap: () => model(s.map, () => s.onMap), applyEssay: s.applyEssay, formRead: () => model(s.read, () => s.onRead) } as unknown as Models;
   const enq = { state: () => ({}), onScoreDone: () => undefined, onDupMove: () => undefined, onCarried: () => undefined, onReadClosed: () => undefined, cancelJob: () => undefined, resumeJob: () => undefined, enqueue: () => 0 } as unknown as Enqueuer;
   s.jobs = new JobsService(h, enq, s.now);

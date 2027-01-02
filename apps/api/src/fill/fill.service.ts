@@ -6,8 +6,10 @@ import { ConflictException, Inject, Injectable, Logger, NotFoundException, type 
 import { ApplyEssayOutput, ApplyMapOutput, copy, localDay, ParseOutput, postingOf, prompts, stripTracking, type ApplyDetails, type FillField, type FillItem, type FillLinked, type FillReply, type FillResume, type FillResumeInfo, type JobPicks, type LeftWhy, type SavedAnswer } from '@jh/shared';
 import { asc, and, eq } from 'drizzle-orm';
 import { mapMain, mapVol } from './ai-map';
-import type { Models } from '../ai/models';
+import { withFolders, type Models } from '../ai/models';
 import { runTask } from '../ai/tasks';
+import { FOLDERS_FOR, type FoldersFor } from '../ai-tools/ai-tools.service';
+import { FolderUse } from '../context-folders/context-folders';
 import { heldCount } from './held';
 import { applyAi, classOf, fillsSelfId, mapInputs, resolveRules, type FillPlan, type VolIn } from './resolve';
 import { SavedAnswers } from './saved-answers';
@@ -28,7 +30,7 @@ import { storedObject } from '../stored-json';
 import { jobForPage } from './job-for-page';
 import { clean, leaks, leftWhy, mayTell } from './policy';
 
-export type FillBody = { pageUrl: string; frameUrl?: string; /** The page's title: it says which of the user's jobs the page may be. */ title?: string; jobId?: number; resume?: FillResume; /** A file of `resume` is in the form already. */ attached?: true; fields: FillField[]; /** What the form asks and the reader could not read. */ gaps?: Pick<Gap, 'kind' | 'required'>[] };
+export type FillBody = { pageUrl: string; frameUrl?: string; /** The page's title: it says which of the user's jobs the page may be. */ title?: string; jobId?: number; resume?: FillResume; /** A file of `resume` is in the form already. */ attached?: true; fields: FillField[]; /** The extension can show an essay draft before it goes in (backlog 300). */ drafts?: true; /** What the form asks and the reader could not read. */ gaps?: Pick<Gap, 'kind' | 'required'>[] };
 /** For the log (backlog 5): which site it was, and why what is open is open. Never a question, a value or an address. */
 const sizeUp = (b: FillBody, items: FillItem[]) => {
   const tally = (all: string[]) => Object.fromEntries([...new Set(all)].map((k) => [k, all.filter((x) => x === k).length]));
@@ -45,7 +47,7 @@ type MovedPage = PageRef & { attached?: true; on?: number };
 const linkOf = (b: PageRef) => [b.frameUrl, b.pageUrl].flatMap((u) => (u && postingOf(u)?.id ? [postingOf(u)!.url] : []))[0] ?? stripTracking(b.pageUrl);
 export const aboutPage = (b: PageRef): About => ({ title: b.title?.slice(0, 500) ?? null, board: [b.frameUrl, b.pageUrl].map((u) => u && postingOf(u)?.board).find(Boolean) || null });
 type Job = NonNullable<FillReply['job']> & { description: string };
-type Run = { id: string; at: number; ac: AbortController; job: FillReply['job']; maybe: FillReply['maybe']; resume?: FillResumeInfo; items: Map<string, FillItem> };
+type Run = { id: string; at: number; ac: AbortController; job: FillReply['job']; maybe: FillReply['maybe']; resume?: FillResumeInfo; items: Map<string, FillItem>; foldersFailed?: true; /** By field: writes its essay again without the context folders. */ plain: Map<string, () => Promise<void>> };
 /** A field as the rules and the prompts read it (cleaned), with the page's own option texts, which are what goes back. */
 type Asked = FillField & { own: string[]; same: boolean };
 
@@ -135,6 +137,7 @@ export class FillService implements OnModuleDestroy {
     @Inject(FILL_HOME) private readonly home: string,
     private readonly jobResumes: JobResumeService,
     private readonly links: LinksService,
+    @Inject(FOLDERS_FOR) private readonly foldersFor: FoldersFor,
   ) {}
 
   onModuleDestroy() {
@@ -172,7 +175,7 @@ export class FillService implements OnModuleDestroy {
     const saved = this.answers.list();
 
     const run: Run = {
-      id: randomUUID(), at: this.now(), ac: new AbortController(), items: new Map(),
+      id: randomUUID(), at: this.now(), ac: new AbortController(), items: new Map(), plain: new Map(),
       job: job && { id: job.id, title: job.title, company: job.company, read: job.read, ...this.links.about(job.id, !!found?.other) },
       maybe: maybe ? { id: maybe.id, title: maybe.title, company: maybe.company, ...(unsure && { resume: true }), ...(likely && { link: `${pickOf(likely).standing}, from ${pickOf(likely).site}` }) } : undefined,
     };
@@ -244,7 +247,7 @@ export class FillService implements OnModuleDestroy {
 
     if (asks.length) void this.guarded(run, asks, () => this.map(run, input, job, resume, saved, details)).then(() => this.trim());
     if (vol.length) void this.guarded(run, vol.map((v) => v.field), () => this.vol(run, vol, job)).then(() => this.trim());
-    if (job && drafts.length) void this.draft(run, drafts, job, resume, saved, details, prof.essayInstructions).then(() => this.trim());
+    if (job && drafts.length) void this.draft(run, drafts, job, resume, saved, details, prof.essayInstructions, !!b.drafts).then(() => this.trim());
     return this.reply(run);
   }
 
@@ -293,6 +296,20 @@ export class FillService implements OnModuleDestroy {
     return this.reply(run);
   }
 
+  /** "Write it without my files": that essay again, from the resume only. Its draft is the extension's to keep. */
+  plain(id: string, field: string): FillReply {
+    this.get(id);
+    const run = this.live.get(id)!;
+    const again = run.plain.get(field);
+    const item = run.items.get(field);
+    if (!again || !item) throw new NotFoundException('That answer has no draft from your files.');
+    if (item.state !== 'pending') {
+      run.items.set(field, { id: field, required: item.required, state: 'pending', essay: true });
+      void again().then(() => this.trim());
+    }
+    return this.reply(run);
+  }
+
   stop(id: string): void {
     this.live.get(id)?.ac.abort();
     this.live.delete(id);
@@ -316,7 +333,7 @@ export class FillService implements OnModuleDestroy {
     const items = [...run.items.values()];
     // The resume's bytes go out once, and are not kept after that.
     for (const i of items) if (i.state === 'file' && i.base64) run.items.set(i.id, { ...i, base64: '' });
-    return { id: run.id, job: run.job, ...(run.resume && { resume: run.resume }), ...(run.maybe && { maybe: run.maybe }), items };
+    return { id: run.id, job: run.job, ...(run.foldersFailed && { foldersFailed: true }), ...(run.resume && { resume: run.resume }), ...(run.maybe && { maybe: run.maybe }), items };
   }
 
   private resume(f: FillField, file: ResumeFile | null): FillItem {
@@ -361,19 +378,33 @@ export class FillService implements OnModuleDestroy {
     }
   }
 
-  private async draft(run: Run, fields: Asked[], job: Job, resume: string | null, saved: SavedAnswer[], details: ApplyDetails, instructions: string | null) {
+  private async draft(run: Run, fields: Asked[], job: Job, resume: string | null, saved: SavedAnswer[], details: ApplyDetails, instructions: string | null, drafts: boolean) {
+    // Text of the person's own files goes to no page unseen: only an extension that shows the draft first gets them used.
+    const folders = drafts ? this.foldersFor('essay') : { servers: [], refused: false };
+    if (folders.refused) run.foldersFailed = true;
+    const write = async (f: Asked, servers: ReturnType<FoldersFor>['servers']): Promise<FillItem> => {
+      const use = new FolderUse();
+      const own = servers.length > 0;
+      const prompt = prompts.applyEssay({ question: f.label, job: { company: job.company, title: job.title, description: job.description }, resume, max: f.maxLength, instructions, ...(own && { folders: true, calls: servers[0].calls }) });
+      const out = await this.call(run, 'applyEssay', () => runTask(own ? withFolders(this.models, 'applyEssay', { servers, use }) : this.models, 'applyEssay', prompt, ApplyEssayOutput, run.ac.signal));
+      if (own) this.log.log({ event: 'fill-folders', id: run.id, read: use.read.size, matched: use.matched.size, failed: use.failed });
+      const text = out?.output.text.trim();
+      if (!out || (out.mcpAttached && !own)) return left(f, 'ai-failed');
+      if (out.output.aimedAtAi) return left(f, 'trap');
+      if (!text || leaks(text, { essay: true, saved, details })) return left(f, 'no-answer');
+      const it = filled(f, text, 'ai');
+      if (!use.any) {
+        if (use.failed) run.foldersFailed = true;
+        return it;
+      }
+      return it.state === 'fill' ? { id: f.id, required: f.required, state: 'draft', value: it.value, files: use.files() } : it;
+    };
     const todo = [...fields];
     const worker = async () => {
       for (let f = todo.shift(); f && !run.ac.signal.aborted; f = todo.shift()) {
-        await this.guarded(run, [f], async () => {
-          const prompt = prompts.applyEssay({ question: f.label, job: { company: job.company, title: job.title, description: job.description }, resume, max: f.maxLength, instructions });
-          const out = await this.call(run, 'applyEssay', () => runTask(this.models, 'applyEssay', prompt, ApplyEssayOutput, run.ac.signal));
-          const text = out?.output.text.trim();
-          run.items.set(f.id, !out || out.mcpAttached ? left(f, 'ai-failed')
-            : out.output.aimedAtAi ? left(f, 'trap')
-            : !text || leaks(text, { essay: true, saved, details }) ? left(f, 'no-answer')
-            : filled(f, text, 'ai'));
-        });
+        const asked = f;
+        if (folders.servers.length) run.plain.set(asked.id, () => this.guarded(run, [asked], async () => { run.items.set(asked.id, await write(asked, [])); }));
+        await this.guarded(run, [asked], async () => { run.items.set(asked.id, await write(asked, folders.servers)); });
       }
     };
     await Promise.all(Array.from({ length: AT_ONCE }, worker));

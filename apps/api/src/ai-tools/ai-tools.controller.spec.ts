@@ -58,8 +58,11 @@ describe('ai-tools routes', () => {
     expect((await call('DELETE', `/servers/${add.body.id}`)).status).toBe(404);
     expect((await call('GET', '')).body.servers).toEqual([]);
   });
-  it('a tool saved with the removed essay switch on loads, shows its chat switch and can be edited; a tab from before that still sends it is answered with what holds', async () => {
+  it('a custom tool never gets the switches of the context folders: not stored, not shown', async () => {
     const { id } = (await call('POST', '/servers', { ...reports, root: join(home, 'reports') })).body;
+    expect((await call('PATCH', `/servers/${id}`, { features: ['resume'] })).body.features).toEqual(['resume']);
+    opts.cfg.allowCustomMcp = true;
+    handle.sqlite.prepare("update mcp_servers set kind = 'custom', config_json = ?").run(JSON.stringify({ argv: ['x'] }));
     const stored = (f?: string[]) => {
       if (f) handle.sqlite.prepare('update mcp_servers set features_json = ?').run(JSON.stringify(f));
       return JSON.parse((handle.sqlite.prepare('select features_json f from mcp_servers').get() as { f: string }).f) as string[];

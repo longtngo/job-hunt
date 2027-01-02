@@ -24,6 +24,8 @@ export type Msg =
   /** `gaps`: what the form asks and the reader could not read, as kinds only: for the app's log. */
   | { type: 'fill-ask'; fields: Record<string, unknown>[]; gaps?: Record<string, unknown>[]; resume?: 'out' | 'stuck' }
   | { type: 'fill-poll' }
+  // That essay of that ask again, without the context folders (backlog 300).
+  | { type: 'fill-plain'; id: string; field: string }
   // The AI reads the form (backlog 5): its outline, what we wrote into it, and which page of the application it is.
   | { type: 'fill-read'; outline: string; wrote: string[]; page: string; one?: true }
   | { type: 'fill-read-poll'; id: string }
@@ -32,7 +34,8 @@ export type Msg =
   | { type: 'fill-state'; state: Record<string, unknown> }
   // From a frame being filled: is the page around it quiet?
   | { type: 'fill-quiet' }
-  | { type: 'fill-do'; what: FillDo; id?: string }
+  // `value`: with 'draft', the text the person said may go in.
+  | { type: 'fill-do'; what: FillDo; id?: string; value?: string }
   // The page is another post of a job the person has (backlog 69): the jobs to pick from, the pick, and its Undo by the change's number.
   | { type: 'fill-jobs' }
   | { type: 'fill-link'; id: number }
@@ -52,7 +55,7 @@ export type Msg =
   | { type: 'fill-rects'; field: number[] | null; submits: number[][] };
 
 export type FillMsg = Extract<Msg, { type: `fill-${string}` }>;
-const FILL_DO = ['undo', 'clear-changed', 'put-back', 'go', 'retry', 'more', 'add-job', 'job', 'check', 'general', 'own', 'update-resume', 'missing', 'read', 'point', 'unpoint'] as const;
+const FILL_DO = ['undo', 'clear-changed', 'put-back', 'go', 'retry', 'more', 'add-job', 'job', 'check', 'general', 'own', 'update-resume', 'missing', 'read', 'point', 'unpoint', 'draft', 'draft-plain'] as const;
 export type FillDo = (typeof FILL_DO)[number];
 const SENT_DO = ['yes', 'no', 'undo', 'back', 'retry', 'drop', 'close', 'see', 'add', 'again', 'is', 'is-not'] as const;
 export type SentDo = (typeof SENT_DO)[number];
@@ -133,6 +136,8 @@ export function parseMessage(m: unknown): Msg | null {
     case 'fill-read':
       return typeof o.outline === 'string' && typeof o.page === 'string' && Array.isArray(o.wrote) && o.wrote.every((w) => typeof w === 'string')
         ? { type: 'fill-read', outline: o.outline, wrote: o.wrote.slice(0, WROTE_MAX), page: o.page, ...(o.one === true && { one: true }) } : null;
+    case 'fill-plain':
+      return typeof o.id === 'string' && typeof o.field === 'string' ? { type: 'fill-plain', id: o.id, field: o.field } : null;
     case 'fill-read-poll':
     case 'fill-read-stop':
       return typeof o.id === 'string' ? { type: o.type, id: o.id } : null;
@@ -158,7 +163,7 @@ export function parseMessage(m: unknown): Msg | null {
     case 'fill-do': {
       const what = FILL_DO.find((w) => w === o.what);
       if (what === undefined || (o.id !== undefined && typeof o.id !== 'string')) return null;
-      return { type: 'fill-do', what, ...(o.id !== undefined && { id: o.id }) };
+      return { type: 'fill-do', what, ...(o.id !== undefined && { id: o.id }), ...(what === 'draft' && typeof o.value === 'string' && { value: o.value }) };
     }
     default:
       return null;

@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
 import type { McpFeature, McpServerView } from '@jh/shared';
-import { MCP_FEATURES } from '@jh/shared';
+import { foldersOnly, MCP_FEATURES } from '@jh/shared';
 import { usePatchMcpServer, usePatchMcpServerInline, type AiToolsData } from '@/api/hooks';
 import { Section, SettingRow, Toggle, undoable } from '@/features/profile/SettingRow';
 
@@ -25,7 +25,9 @@ export function useFeatureSwitch() {
 /** Which parts of the app may use which tool: a switch per pair. */
 export function FeatureGrid({ servers, customAllowed }: { servers: McpServerView[]; customAllowed: boolean }) {
   const { flip, pending } = useFeatureSwitch();
-  const features = MCP_FEATURES;
+  const folders = servers.find((s) => s.kind === 'reports');
+  // Essays and the resume maker take the context folders only: no switch without them.
+  const features = MCP_FEATURES.filter((f) => folders || !foldersOnly(f.id));
   const toggle = (s: McpServerView, f: (typeof MCP_FEATURES)[number]) => {
     const label = `${f.label} may use ${s.name}`;
     const off = !s.enabled || (s.kind === 'custom' && !customAllowed) || pending;
@@ -33,14 +35,18 @@ export function FeatureGrid({ servers, customAllowed }: { servers: McpServerView
   };
   return (
     <Section title="Which parts of the app may use it" hint="A part only sees the tools switched on for it.">
-      {servers.length === 0 ? <p className="text-sm text-muted-foreground">Add a tool above to switch it on here.</p> : features.map((f) => (servers.length === 1
-        ? <SettingRow key={f.id} id={`use-${f.id}-${servers[0].id}`} label={f.label} hint={f.description} width="w-auto">{toggle(servers[0], f)}</SettingRow>
-        : (
-          <div key={f.id} role="group" aria-label={f.label} className="pt-2 text-sm">
-            <b>{f.label}</b><p className="text-muted-foreground">{f.description}</p>
-            {servers.map((s) => <SettingRow key={s.id} id={`use-${f.id}-${s.id}`} label={s.name} width="w-auto">{toggle(s, f)}</SettingRow>)}
-          </div>
-        )))}
+      {servers.length === 0 ? <p className="text-sm text-muted-foreground">Add a tool above to switch it on here.</p> : features.map((f) => {
+        const mine = foldersOnly(f.id) ? [folders!] : servers;
+        return mine.length === 1
+          ? <SettingRow key={f.id} id={`use-${f.id}-${mine[0].id}`} label={f.label} hint={f.description} width="w-auto">{toggle(mine[0], f)}</SettingRow>
+          : (
+            <div key={f.id} role="group" aria-label={f.label} className="pt-2 text-sm">
+              <b>{f.label}</b><p className="text-muted-foreground">{f.description}</p>
+              {mine.map((s) => <SettingRow key={s.id} id={`use-${f.id}-${s.id}`} label={s.name} width="w-auto">{toggle(s, f)}</SettingRow>)}
+            </div>
+          );
+      })}
+      {folders && servers.length > 1 && <p className="mt-2 text-sm text-muted-foreground">Essays and the resume maker use context folders only.</p>}
       {servers.filter((s) => !s.enabled).map((s) => <p key={s.id} className="mt-2 text-sm text-muted-foreground">{s.name} is off, so its switches are kept but not used.</p>)}
     </Section>
   );

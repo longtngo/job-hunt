@@ -33,7 +33,7 @@ export const failure = (e: unknown) => {
 };
 
 /** runTask's abort is the provider's to honour; the race bounds a call that ignores it. */
-export async function bounded<S extends z.ZodType>(models: Models, task: 'skillList' | 'skillMatch' | 'reportSkills' | 'careerRead' | 'careerCompare' | 'resumeWording' | 'jobResume' | 'resumeAsk', prompt: string, schema: S, signal: AbortSignal, ms: number) {
+export async function bounded<S extends z.ZodType>(models: Models, task: 'skillList' | 'skillMatch' | 'reportSkills' | 'careerRead' | 'careerCompare' | 'resumeWording' | 'jobResume' | 'resumeAsk' | 'resumeFacts', prompt: string, schema: S, signal: AbortSignal, ms: number) {
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([

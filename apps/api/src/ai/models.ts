@@ -1,23 +1,28 @@
 import { createClaudeCode, type ClaudeCodeSettings } from 'ai-sdk-provider-claude-code';
 import type { LanguageModel } from 'ai';
-import { Summaries, TOPICS, type CareerCompareCall, type CareerReadCall, type JobResumeCall, type PostsCall, type ReportSkillsCall, type ResumeAskCall, type ResumeWordingCall, type SearchCall, type SkillListCall, type SkillMatchCall } from '@jh/shared';
+import { Summaries, TOPICS, type CareerCompareCall, type CareerReadCall, type JobResumeCall, type PostsCall, type ReportSkillsCall, type ResumeAskCall, type ResumeFactsCall, type ResumeWordingCall, type SearchCall, type SkillListCall, type SkillMatchCall } from '@jh/shared';
 import type { z } from 'zod';
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { enabledFor } from '../ai-tools/ai-tools.service';
-import type { ContextFolders } from '../context-folders/context-folders';
+import { FolderSession, type ContextFolders, type FolderUse } from '../context-folders/context-folders';
 import { FOLDER_TOOLS, folderHooks } from '../context-folders/folder-tools';
 import { breaker } from './breaker';
 import type { searchGuard } from './search-guard';
 import { SHELL } from '../shell/shell-mode';
 
-export type Task = 'parse' | 'screen' | 'client' | 'research' | 'pay' | 'score' | 'round' | 'learn' | 'search' | 'formRead' | 'applyMap' | 'applyEssay' | 'chat' | 'match' | 'skillList' | 'skillMatch' | 'reportSkills' | 'careerRead' | 'careerCompare' | 'posts' | 'resumeWording' | 'jobResume' | 'resumeAsk';
+export type Task = 'parse' | 'screen' | 'client' | 'research' | 'pay' | 'score' | 'round' | 'learn' | 'search' | 'formRead' | 'applyMap' | 'applyEssay' | 'chat' | 'match' | 'skillList' | 'skillMatch' | 'reportSkills' | 'careerRead' | 'careerCompare' | 'posts' | 'resumeWording' | 'jobResume' | 'resumeAsk' | 'resumeFacts';
 export type Server = ReturnType<typeof enabledFor>[number];
 /** The side chat's per-answer inputs: its ticked servers, its web search guard, and a callback for the CLI's MCP connection status. */
 type ChatModelOpts = { servers: Server[]; guard?: ReturnType<typeof searchGuard>; onMcpStatus?: (servers: { name: string; status: string }[]) => void };
-/** `mcp: false`: an essay model with no MCP server attached, for a draft that goes into an employer's page unseen. */
-export type Models = Record<Exclude<Task, 'chat'>, () => LanguageModel> & { chat: (o?: ChatModelOpts) => LanguageModel };
+/** The context folders for one call, and where what it used of them is noted. */
+export type FolderOpts = { servers: Server[]; use: FolderUse };
+/** The tasks that may be given the context folders. What they write is never used unseen once a file reached them. */
+type FolderTask = 'applyEssay' | 'resumeFacts';
+export type Models = Record<Exclude<Task, 'chat' | FolderTask>, () => LanguageModel> & Record<FolderTask, (o?: FolderOpts) => LanguageModel> & { chat: (o?: ChatModelOpts) => LanguageModel };
+/** The same models, one task of them with the context folders. */
+export const withFolders = (models: Models, task: FolderTask, o: FolderOpts): Models => ({ ...models, [task]: () => models[task](o) });
 
 export const TOOLS: Record<Task, string[]> = {
   parse: [],
@@ -39,6 +44,7 @@ export const TOOLS: Record<Task, string[]> = {
   resumeWording: [],
   jobResume: [],
   resumeAsk: [],
+  resumeFacts: [],
   formRead: [],
   applyMap: [],
   applyEssay: [],
@@ -51,7 +57,7 @@ const BASE_TURNS: Partial<Record<Task, number>> = { client: 25, research: 25, pa
 
 /** The CLI settings for one task (every call the app makes goes through here). Ticked servers add their stdio config, `dontAsk` (only the allowed tools run) and an allow-list of their tool names.
  * The context folders among them are no server: they add Claude's own Read and Grep, which the app answers (`folderHooks`). Those two stay off the allow-list. */
-export function settingsFor(task: Task, servers: Server[], cwd: string): ClaudeCodeSettings {
+export function settingsFor(task: Task, servers: Server[], cwd: string, use?: FolderUse): ClaudeCodeSettings {
   const base = { tools: TOOLS[task], cwd, permissionMode: 'bypassPermissions' as const, maxTurns: BASE_TURNS[task] ?? 12,
     // Only the app's own tools: no user/project MCP servers, and no prompts (resume, LinkedIn text) kept in ~/.claude/projects.
     strictMcpConfig: true, persistSession: false,
@@ -70,7 +76,7 @@ export function settingsFor(task: Task, servers: Server[], cwd: string): ClaudeC
   const allowedTools = [...TOOLS[task], ...mcp.flatMap((s) => s.tools.map((t) => `mcp__${s.key}__${t}`))];
   const calls = Math.max(...servers.map((s) => s.calls));
   const broken = breaker(mcp.map((s) => s.key), allowedTools);
-  const answered = folders.length ? folderHooks(folders, calls, cwd) : null;
+  const answered = folders.length ? folderHooks(folders, calls, cwd, use) : null;
   return { ...base, ...(answered && { tools: [...TOOLS[task], ...FOLDER_TOOLS] }), permissionMode: 'dontAsk', // 16 floor, or the limit plus 8 turns for the model's own steps beside its tool calls (every server carries the same limit)
     maxTurns: Math.max(16, calls + 8),
     env: { ...base.env, MCP_TOOL_TIMEOUT: '30000', MCP_TIMEOUT: '10000' },
@@ -87,15 +93,16 @@ export function aiModels(home: string): Models {
   const cwd = join(home, 'ai-cwd');
   mkdirSync(cwd, { recursive: true });
   const provider = createClaudeCode();
-  // No MCP server but in the chat: what these write goes into an employer's page or the app's own record.
+  // No MCP server but in the chat: what these write goes into an employer's page or the app's own record. Two may get the context folders.
   const make = (task: Exclude<Task, 'chat'>) => () => provider(task === 'search' || task === 'match' ? 'haiku' : SONNET, settingsFor(task, [], cwd));
+  const withOwn = (task: FolderTask) => (o?: FolderOpts) => provider(SONNET, settingsFor(task, o?.servers ?? [], cwd, o?.use));
   const chat = (o?: ChatModelOpts) => {
     const s = settingsFor('chat', o?.servers ?? [], cwd);
     // The guard sits beside the servers' breaker, which stays.
     const hooks = o?.guard ? { ...s.hooks, PreToolUse: [...(s.hooks?.PreToolUse ?? []), o.guard] } : s.hooks;
     return provider(SONNET, { ...s, ...(hooks && { hooks }), onMcpStatusChange: (e) => o?.onMcpStatus?.(e.servers) });
   };
-  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), match: make('match'), posts: make('posts'), skillList: make('skillList'), skillMatch: make('skillMatch'), reportSkills: make('reportSkills'), careerRead: make('careerRead'), careerCompare: make('careerCompare'), resumeWording: make('resumeWording'), jobResume: make('jobResume'), resumeAsk: make('resumeAsk'), formRead: make('formRead'), applyMap: make('applyMap'), applyEssay: make('applyEssay'), chat };
+  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), match: make('match'), posts: make('posts'), skillList: make('skillList'), skillMatch: make('skillMatch'), reportSkills: make('reportSkills'), careerRead: make('careerRead'), careerCompare: make('careerCompare'), resumeWording: make('resumeWording'), jobResume: make('jobResume'), resumeAsk: make('resumeAsk'), formRead: make('formRead'), applyMap: make('applyMap'), applyEssay: withOwn('applyEssay'), resumeFacts: withOwn('resumeFacts'), chat };
 }
 
 /** Whether this model can draw on material beside its prompt: MCP servers (their instructions and tool descriptions reach it with no tool call at all), or the context folders. */
@@ -154,6 +161,7 @@ export const FIXED: Record<Task, unknown> = {
   resumeWording: { changes: [], homes: [] } satisfies ResumeWordingCall,
   jobResume: { rewords: [], adds: [], moves: [], outs: [], homes: [] } satisfies JobResumeCall,
   resumeAsk: { rewords: [], adds: [], moves: [], outs: [], backs: [], no: 'unclear' } satisfies ResumeAskCall,
+  resumeFacts: { facts: [] } satisfies ResumeFactsCall,
   formRead: { questions: [], aimedAtAi: [] },
   applyMap: { fields: [] },
   applyEssay: { text: 'Fake essay draft.' },
@@ -432,22 +440,39 @@ const fakeChatStream = (opts?: ChatModelOpts) => async (options: { prompt: { rol
   return { stream };
 };
 
+/** The fake's use of the context folders, through the real ones: it looks for lines `Fake-fact: <word of the post> | <text>` and reads the files
+ * that hold one. An essay uses them when its question says FAKE-FOLDERS. Null: it looked at nothing, and answers as without folders. */
+async function fakeFolders(task: Task, prompt: string, { servers, use }: FolderOpts) {
+  const folders = servers.flatMap((s) => s.folders ?? []);
+  if (!folders.length || (task === 'applyEssay' && !prompt.includes('FAKE-FOLDERS'))) return null;
+  const session = new FolderSession(folders, 8, use);
+  const found = await session.search('Fake-fact:').catch(() => null);
+  const facts: ResumeFactsCall['facts'] = [];
+  const job = (JSON.parse(/<jobs>\n(.*)\n<\/jobs>/.exec(prompt)?.[1] ?? '[]') as { id: string }[])[0]?.id ?? '';
+  for (const path of new Set(found?.matches.map((m) => m.path))) {
+    const { text } = await session.read(path);
+    for (const [line, asks, said] of text.matchAll(/^Fake-fact: (.+?) \| (.+)$/gm)) facts.push({ job, text: said, asks, path, quote: line });
+  }
+  return task === 'applyEssay' ? { text: `Fake essay from your files: ${facts.map((f) => f.text).join(' ')}`.trim(), aimedAtAi: false } : { facts };
+}
+
 /** Deterministic models for JOB_HUNT_AI=fake and tests. A plain model object: production code must not import `ai/test`. */
 export function fakeModels(): Models {
-  const make = (task: Task) => (o?: ChatModelOpts): LanguageModel => ({
+  const make = (task: Task) => (o?: ChatModelOpts | FolderOpts): LanguageModel => ({
     specificationVersion: 'v4',
     provider: 'fake',
     modelId: 'fake',
     supportedUrls: {},
-    doStream: task === 'chat' ? fakeChatStream(o) : () => Promise.reject(new Error('fake model does not stream')),
+    doStream: task === 'chat' ? fakeChatStream(o as ChatModelOpts) : () => Promise.reject(new Error('fake model does not stream')),
     doGenerate: async (options) => {
       // `FAKE-SLOW-MATCH` in the post holds its skill match, so an e2e test can see a job wait for it.
       if (task === 'skillMatch' && promptText(options.prompt).includes('FAKE-SLOW-MATCH')) await delay(15_000, undefined, { signal: options.abortSignal });
       // A report's `Fake-hold: <file>` line holds its reading for as long as that file stands.
       const hold = task === 'reportSkills' ? /Fake-hold: ([^"\\]+)/.exec(promptText(options.prompt))?.[1] : undefined;
       while (hold && existsSync(hold)) await delay(20, undefined, { signal: options.abortSignal });
+      const own = o && 'use' in o ? await fakeFolders(task, promptText(options.prompt), o) : null;
       return {
-        content: [{ type: 'text', text: JSON.stringify(task === 'parse' ? fakeParse(promptText(options.prompt)) : task === 'screen' ? fakeScreen(promptText(options.prompt)) : task === 'client' ? fakeClient(promptText(options.prompt)) : task === 'score' ? fakeScore(promptText(options.prompt)) : task === 'learn' ? fakeLearn(promptText(options.prompt)) : task === 'posts' ? fakePosts(promptText(options.prompt)) : task === 'match' ? fakeMatch(promptText(options.prompt)) : task === 'reportSkills' ? fakeReportSkills(promptText(options.prompt)) : task === 'careerRead' ? fakeCareerRead(promptText(options.prompt)) : task === 'careerCompare' ? fakeCareerCompare(promptText(options.prompt)) : task === 'skillMatch' ? fakeSkillMatch(promptText(options.prompt)) : task === 'resumeWording' ? fakeWording(promptText(options.prompt)) : task === 'jobResume' ? fakeJobResume(promptText(options.prompt)) : task === 'resumeAsk' ? fakeResumeAsk(promptText(options.prompt)) : FIXED[task]) }],
+        content: [{ type: 'text', text: JSON.stringify(own ? own : task === 'parse' ? fakeParse(promptText(options.prompt)) : task === 'screen' ? fakeScreen(promptText(options.prompt)) : task === 'client' ? fakeClient(promptText(options.prompt)) : task === 'score' ? fakeScore(promptText(options.prompt)) : task === 'learn' ? fakeLearn(promptText(options.prompt)) : task === 'posts' ? fakePosts(promptText(options.prompt)) : task === 'match' ? fakeMatch(promptText(options.prompt)) : task === 'reportSkills' ? fakeReportSkills(promptText(options.prompt)) : task === 'careerRead' ? fakeCareerRead(promptText(options.prompt)) : task === 'careerCompare' ? fakeCareerCompare(promptText(options.prompt)) : task === 'skillMatch' ? fakeSkillMatch(promptText(options.prompt)) : task === 'resumeWording' ? fakeWording(promptText(options.prompt)) : task === 'jobResume' ? fakeJobResume(promptText(options.prompt)) : task === 'resumeAsk' ? fakeResumeAsk(promptText(options.prompt)) : FIXED[task]) }],
         finishReason: { unified: 'stop', raw: 'stop' },
         usage: {
           inputTokens: { total: 0, noCache: 0, cacheRead: 0, cacheWrite: 0 },
@@ -457,5 +482,5 @@ export function fakeModels(): Models {
       };
     },
   });
-  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), match: make('match'), posts: make('posts'), skillList: make('skillList'), skillMatch: make('skillMatch'), reportSkills: make('reportSkills'), careerRead: make('careerRead'), careerCompare: make('careerCompare'), resumeWording: make('resumeWording'), jobResume: make('jobResume'), resumeAsk: make('resumeAsk'), formRead: make('formRead'), applyMap: make('applyMap'), applyEssay: () => make('applyEssay')(), chat: make('chat') };
+  return { parse: make('parse'), screen: make('screen'), client: make('client'), research: make('research'), pay: make('pay'), score: make('score'), round: make('round'), learn: make('learn'), search: make('search'), match: make('match'), posts: make('posts'), skillList: make('skillList'), skillMatch: make('skillMatch'), reportSkills: make('reportSkills'), careerRead: make('careerRead'), careerCompare: make('careerCompare'), resumeWording: make('resumeWording'), jobResume: make('jobResume'), resumeAsk: make('resumeAsk'), resumeFacts: make('resumeFacts'), formRead: make('formRead'), applyMap: make('applyMap'), applyEssay: () => make('applyEssay')(), chat: make('chat') };
 }

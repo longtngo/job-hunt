@@ -179,6 +179,7 @@ function boot(): Fill {
       readFields, gaps, element, locate, held, writeField, readBack, touched, gave, gestureSince, restore, idle, topIdle, page, report, once: onePass,
       ask: (fields, resume) => send({ type: 'fill-ask', fields, gaps: gaps().map(({ kind, required }) => ({ kind, required })), ...(resume && { resume }) }),
       poll: () => send({ type: 'fill-poll' }),
+      plain: (id, field) => send({ type: 'fill-plain', id, field }),
       // Never there, in the page or in a frame of it: the worker and the app say no too.
       ...(!/(^|\.)linkedin\.com$/.test(location.hostname) && {
         worth, cantRead,
@@ -210,7 +211,7 @@ function boot(): Fill {
   }
 
   chrome.runtime.onMessage.addListener((message: unknown) => {
-    const m = message as { type?: unknown; what?: unknown; id?: unknown; own?: unknown } | null;
+    const m = message as { type?: unknown; what?: unknown; id?: unknown; own?: unknown; value?: unknown } | null;
     if (!engine) return;
     if (m?.type === 'fill-stop') {
       [stopped, hearing] = [true, true];
@@ -225,6 +226,11 @@ function boot(): Fill {
     else if (m.what === 'put-back') void engine.putBack(id);
     else if (m.what === 'go') {
       if (id !== undefined) tags?.open(id);
+    }
+    else if (m.what === 'draft') {
+      if (id !== undefined && typeof m.value === 'string') void engine.approve(id, m.value);
+    } else if (m.what === 'draft-plain') {
+      if (id !== undefined) void engine.writePlain(id);
     }
     else if (m.what === 'missing') void engine.missing();
     else if (m.what === 'read') void engine.readAgain();

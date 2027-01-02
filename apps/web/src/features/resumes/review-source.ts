@@ -34,11 +34,16 @@ export type ReviewSource = {
   sides?: [string, string];
   /** "Ask for a change". `out`: one is being made, here or from an earlier window. */
   ask?: { send: (text: string) => Promise<JobResumeAsked>; stop: () => void; out: boolean };
+  /** Facts found in the context folders that wait for an answer (backlog 300). */
+  waiting?: number;
   /** Where a head is changed; given where `anyLine` is. */
   career?: () => void;
   /** Why Approve is off. */
   why: (view: ReviewView) => string | null;
 };
+
+export const conflict = (e: unknown) => e instanceof ApiError && e.status === 409;
+export const notSaved = (e: Error) => `Not saved: ${e.message.replace(/\.$/, '')}.`;
 
 const gone = () => new ApiError(409, 'It changed. Look again.');
 /** The draft's changes as they stand, with the one set. One that is gone is a refusal: a PUT without it would seem saved. */

@@ -1,5 +1,6 @@
 import { basename, isAbsolute, relative } from 'node:path';
 import { Logger } from '@nestjs/common';
+import type { FileRef } from '@jh/shared';
 import { parseFolders, UsageError, type Root } from './engine/args';
 import { pinRoots, unpinRoots } from './engine/pin';
 import { listIn, openRoots, readIn, searchIn } from './engine/roots';
@@ -55,13 +56,40 @@ export const whyNot = (e: unknown): string => {
   return SAFE.test(message) ? message : e instanceof UsageError ? 'The context folders cannot be read.' : 'The context folders gave an error.';
 };
 
+/** What of the files reached the AI in one answer, by path; the app's own record, never the AI's word. `title`: a read file's first heading. */
+export class FolderUse {
+  readonly read = new Map<string, string | undefined>();
+  readonly matched = new Set<string>();
+  /** Names of files or folders reached it, by a list or a refusal that gives them. */
+  listed = false;
+  /** A call went wrong for a reason that is not the AI's. */
+  failed = false;
+
+  get any(): boolean {
+    return this.read.size > 0 || this.matched.size > 0 || this.listed;
+  }
+
+  /** The files it read; when it read none, those a search showed a line of. */
+  files(): FileRef[] {
+    const paths = this.read.size ? [...this.read] : [...this.matched].map((p) => [p, undefined] as const);
+    return paths.map(([path, title]) => fileRef(path, title));
+  }
+}
+
+export function fileRef(path: string, title?: string): FileRef {
+  const parts = path.split('/');
+  const name = parts.at(-1)!.replace(/\.[^.]+$/, '');
+  const day = /(?<!\d)\d{4}-\d\d-\d\d(?!\d)/.exec(name)?.[0] ?? parts.slice(2, -1).find((p) => /^\d{4}-\d\d-\d\d$/.test(p));
+  return { title: (title ?? name).slice(0, 200), folder: parts.slice(0, Math.min(2, parts.length - 1)).join('/'), ...(day && { day }) };
+}
+
 /** One answer's use of the folders: at most `calls` calls, counted before their work. Pages are whole numbers here; the engine's
  * cursors never leave the app. */
 export class FolderSession {
   private used = 0;
   private readonly cursors = new Map<string, string>();
 
-  constructor(private readonly folders: ContextFolders, private readonly calls: number) {}
+  constructor(private readonly folders: ContextFolders, private readonly calls: number, private readonly use = new FolderUse()) {}
 
   /** Text in the files of every ticked folder, or of the one `scope` names (`<root>` or `<root>/<folder>`). */
   search(query: string, scope = '', page = 0) {
@@ -72,6 +100,7 @@ export class FolderSession {
       if (deeper.length) throw new Error(`search covers a whole folder: search in ${JSON.stringify(`${root}/${folder}`)}`);
       const key = JSON.stringify(['search', scope, query]);
       const found: Found = await opened(within, false, (roots, include) => searchIn(roots, include, query, this.cursor(key, page)));
+      for (const m of found.matches) this.use.matched.add(m.path);
       return { ...found, next: this.next(key, page, found.next) };
     });
   }
@@ -80,6 +109,7 @@ export class FolderSession {
     return this.call('list', async () => {
       const key = JSON.stringify(['list', path]);
       const listed = await opened(this.folders, false, (roots, include) => listIn(roots, include, path, this.cursor(key, page)));
+      if (listed.entries.length) this.use.listed = true;
       return { ...listed, next: this.next(key, page, listed.next) };
     });
   }
@@ -87,6 +117,7 @@ export class FolderSession {
   read(path: string, offset?: number, limit?: number) {
     return this.call('read', async () => {
       const { text, ...page } = await readFolderFile(this.folders, path, offset, limit === undefined ? undefined : Math.min(limit, MAX_LINES));
+      this.use.read.set(page.path, (page.from === 1 ? /^# +(\S.*)$/m.exec(text)?.[1].trim() : undefined) ?? this.use.read.get(page.path));
       return { path: page.path, totalLines: page.totalLines, from: page.from, to: page.to, next: page.next, text }; // the chat's trace reads the first two, also from an answer cut short
     });
   }
@@ -116,6 +147,12 @@ export class FolderSession {
       const out = await work();
       ok = true;
       return out;
+    } catch (e) {
+      const said = whyNot(e);
+      if (said.startsWith('The context folders')) this.use.failed = true;
+      // A name can be a client's. One the AI gave itself counts too: the safe side.
+      else if (this.folders.some((f) => [rootName(f.root), ...f.include].some((name) => said.includes(name)))) this.use.listed = true;
+      throw e;
     } finally {
       log.log(`tool=${tool} ok=${ok} ms=${Date.now() - t0}`);
     }

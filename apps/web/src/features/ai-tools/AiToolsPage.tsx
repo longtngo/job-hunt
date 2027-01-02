@@ -72,7 +72,7 @@ export function AiToolsPage({ openAdd, onOpened }: { openAdd?: boolean; onOpened
         {data.servers.length > 0 ? (
           <ul>{data.servers.map((s) => <ServerRow key={s.id} s={s} customAllowed={data.customAllowed} isNew={s.id === addedId} />)}</ul>
         ) : (
-          <p className="text-sm">No tools yet. Add context folders, and the chat can use your own work in its answers.</p>
+          <p className="text-sm">No tools yet. Add context folders, and the chat, essay drafts and the resume maker can use your own work.</p>
         )}
         {adding
           ? <div ref={form}><AddServer data={data} onAdded={(s) => setAddedId(s.id)} onClose={close} /></div>

@@ -11,7 +11,7 @@ import type { createEngine, Entry } from './engine';
 import { pointAt } from './point';
 import { elementsOf, guarded, labelsOf, onePass, standIn } from './write';
 
-type Engine = Pick<ReturnType<typeof createEngine>, 'pointed' | 'pointing' | 'entries' | 'clearable' | 'words' | 'check' | 'clear' | 'putBack' | 'blur' | 'next'>;
+type Engine = Pick<ReturnType<typeof createEngine>, 'pointed' | 'pointing' | 'entries' | 'clearable' | 'words' | 'check' | 'clear' | 'putBack' | 'blur' | 'next' | 'show'>;
 type Act = 'ok' | 'ghost' | 'clear' | 'back';
 /** Where the answer came from: a line, and for a saved answer the question it was saved for. */
 type Source = { source?: string; question?: string };
@@ -23,6 +23,8 @@ type View = {
   /** The quiet icon of a detail that went in without a doubt. */
   mini?: true;
   tag?: { word: string; tone: 'ai' | 'checked' | 'left'; icon: keyof typeof PATHS };
+  /** The tag is a button that opens the draft in the panel (backlog 300). */
+  read?: true;
   /** With `strip` the tag is a button that opens it. */
   strip?: Strip;
   /** The check and the cross on the tag itself. `read`: the check opens the strip and approves nothing. */
@@ -190,7 +192,7 @@ function view(e: Entry, run: string): View | undefined {
   // Another posting, or a run whose ask never got through (the bar says why): nothing to say on a field.
   if (run === 'next-page' || run === 'gone' || UNREACHED.has(run)) return;
   // After an Undo only what could not be taken back keeps a word.
-  if ((run === 'undone' || run === 'undoing') && e.state !== 'stuck') return;
+  if ((run === 'undone' || run === 'undoing') && e.state !== 'stuck' && e.state !== 'draft') return;
   const source = sourceOf(e);
   switch (e.state) {
     case 'yours':
@@ -204,7 +206,11 @@ function view(e: Entry, run: string): View | undefined {
         quick: { read: !!e.essay, cross: true },
       };
     }
+    case 'draft':
+      return { mark: 'ai', tag: { word: TEXTS.tagDraft, tone: 'ai', icon: 'spark' }, read: true, ...(e.why && { why: TEXTS.why[e.why] }) };
     case 'checked':
+      // Their own Fill it in: nothing of it to look at again.
+      if (e.approved) return { mark: 'quiet', tag: { word: TEXTS.tagApproved, tone: 'checked', icon: 'tick' }, strip: { acts: ['ghost'] } };
       // The ghost holds Looks right's place, so Clear and Put back stand where they stood.
       return { mark: 'quiet', tag: { word: TEXTS.tagChecked, tone: 'checked', icon: 'tick' }, strip: { ...source, acts: ['ghost'] } };
     case 'edited':
@@ -539,6 +545,18 @@ export function createOverlay(engine: Engine) {
     item.tag.setAttribute('aria-label', `${v.tag.word}: ${label}`);
     const words = make('span', '');
     words.textContent = v.tag.word;
+    if (v.read) {
+      const read = button('tag', id, () => [], () => engine.show(id));
+      read.className = `kind ${v.tag.tone}`;
+      read.setAttribute('aria-label', `${v.tag.word}: ${label}`);
+      read.append(icon(v.tag.icon), words);
+      item.tag.append(read);
+      item.toggle = read;
+      item.buttons.push(read);
+      raise(item.tag);
+      watch(read);
+      return item;
+    }
     if (!v.strip) {
       const kind = make('span', `kind ${v.tag.tone}`);
       // It can hold the cursor when it replaces a button that had it.

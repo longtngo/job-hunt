@@ -181,7 +181,7 @@ export function AddServer({ data, onClose, onAdded }: { data: AiToolsData; onClo
         : (
           <>
             <StepTitle>Add a tool: which kind?</StepTitle>
-            {opt('reports', CONTEXT_FOLDERS, hasReports ? 'Already added. Use Change folders to add more.' : 'The chat can search your own notes and reports, in folders you choose. Read-only.', hasReports)}
+            {opt('reports', CONTEXT_FOLDERS, hasReports ? 'Already added. Use Change folders to add more.' : 'The chat, essay drafts and the resume maker can search your own notes and reports, in folders you choose. Read-only.', hasReports)}
             {opt('custom', 'Another tool (MCP server)', data.customAllowed ? 'Any MCP server on this computer, by its start command.' : FLAG_OFF, !data.customAllowed)}
             <div><Act variant="ghost" onClick={onClose}>Cancel</Act></div>
           </>

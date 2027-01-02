@@ -75,6 +75,24 @@ export const WordingMissing = z.object({
 });
 export type WordingMissing = z.infer<typeof WordingMissing>;
 
+/** What the context folders hold for a job's resume that the record does not (backlog 300). `fact` and `change`: the record line and the
+ * change a yes made; set by the server only. */
+export const FolderFact = z.object({
+  id: z.string(),
+  job: z.string(),
+  text: z.string(),
+  /** The word of the post it answers. */
+  asks: z.string(),
+  file: z.object({ title: z.string(), folder: z.string(), day: z.string().optional() }),
+  answer: z.enum(['yes', 'no']).nullable(),
+  fact: z.string().optional(),
+  change: z.string().optional(),
+});
+export type FolderFact = z.infer<typeof FolderFact>;
+/** `none`: nothing new was found. */
+export const FolderFacts = z.object({ state: z.enum(['found', 'none', 'stopped', 'failed']), items: z.array(FolderFact) });
+export type FolderFacts = z.infer<typeof FolderFacts>;
+
 export const WordingDraft = z.object({
   terms: z.array(WordingTerm),
   changes: z.array(WordingChange),
@@ -87,6 +105,8 @@ export const WordingDraft = z.object({
   wrote: z.literal(true).optional(),
   /** Something written that no Undo takes back: a "Yes", or what an Undo of + found changed and left. */
   stays: z.literal(true).optional(),
+  /** A job's draft: what was found in the context folders. */
+  folders: FolderFacts.optional(),
 });
 export type WordingDraft = z.infer<typeof WordingDraft>;
 
@@ -157,6 +177,15 @@ export const JobResumeCall = z.object({
   homes: z.array(z.object({ term: z.string(), lineId: z.string() })),
 });
 export type JobResumeCall = z.infer<typeof JobResumeCall>;
+
+/** The AI's reply on a job's post and the context folders (backlog 300). `quote`: the file's own words the fact rests on. */
+export const ResumeFactsCall = z.object({
+  facts: z.array(z.object({ job: z.string(), text: z.string(), asks: z.string(), path: z.string(), quote: z.string() })),
+});
+export type ResumeFactsCall = z.infer<typeof ResumeFactsCall>;
+/** One press on a found fact; null takes the answer back. */
+export const FolderFactAnswer = z.strictObject({ updatedAt: z.number(), answer: z.enum(['yes', 'no']).nullable() });
+export type FolderFactAnswer = z.infer<typeof FolderFactAnswer>;
 
 /** The longest "Ask for a change". */
 export const ASK_MAX = 500;

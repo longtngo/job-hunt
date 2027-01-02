@@ -6,7 +6,7 @@ import { isVendorHost, postingOf, rsHelper, stripTracking, type FillLinked, type
 import type { FillMsg } from '../messages';
 import { TEXTS } from '../texts';
 import { asPairing, isDesktop, sendLink, type Target } from '../send';
-import { deleteFill, getFill, getRead, postFill, postPage, postRead, stopRead } from './api';
+import { deleteFill, getFill, getRead, postFill, postPage, postPlain, postRead, stopRead } from './api';
 import { frameShown } from './frame-shown';
 import { askUser, closeQuestion, questionOpen, showAgain, unsetPopup, type Answer } from './question';
 import { notify } from '../notify';
@@ -680,7 +680,7 @@ export async function onFillMessage(msg: FillMsg, sender: chrome.runtime.Message
           // Put back asks nothing, but a question it reveals will.
           ...((again || msg.what === 'put-back') && { stopped: false }),
           ...((msg.what === 'undo' || msg.what === 'clear-changed') && { ended: true, undone: true }),
-          ...(msg.what === 'put-back' && { undone: false }),
+          ...((msg.what === 'put-back' || msg.what === 'draft') && { undone: false }),
         }));
         if (going) tell(tabId, run.documentId, msg); // not: Stop came during the check
       });
@@ -727,6 +727,8 @@ export async function onFillMessage(msg: FillMsg, sender: chrome.runtime.Message
   if (run.stopped) return undefined;
   const target = await targetOf();
   if (msg.type === 'fill-read-poll') return getRead(target, msg.id);
+  // Only an ask of this run's own.
+  if (msg.type === 'fill-plain') return run.ids.includes(msg.id) ? postPlain(target, msg.id, msg.field) : undefined;
   if (msg.type === 'fill-read') {
     const framed = run.frameId !== 0;
     // The browser's own word for both addresses, as for an ask. The app counts by the tab, the job and the page.
@@ -744,7 +746,7 @@ export async function onFillMessage(msg: FillMsg, sender: chrome.runtime.Message
       run = next;
     }
     const result = await postFill(target, {
-      pageUrl: sender.tab!.url, title: sender.tab!.title, ...(run.frameId !== 0 && { frameUrl: sender.url }), ...(run.jobId !== undefined && { jobId: run.jobId }), ...(run.resume && { resume: run.resume }), ...(run.attached && { attached: true }), fields: msg.fields, ...(msg.gaps?.length && { gaps: msg.gaps }),
+      pageUrl: sender.tab!.url, title: sender.tab!.title, ...(run.frameId !== 0 && { frameUrl: sender.url }), ...(run.jobId !== undefined && { jobId: run.jobId }), ...(run.resume && { resume: run.resume }), ...(run.attached && { attached: true }), drafts: true, fields: msg.fields, ...(msg.gaps?.length && { gaps: msg.gaps }),
     });
     if (result.ok) {
       const { id, maybe, resume, job, items } = result.reply;

@@ -94,6 +94,10 @@ export type JobResumeView = {
   undo: { was: 'approve' | 'keep'; at: number } | null;
   /** An "Ask for a change" is out (backlog 250). */
   asking?: true;
+  /** The context folders are being looked in for this resume (backlog 300). */
+  looking?: true;
+  /** They can be looked in: the switch is on and they are in use. */
+  folders?: true;
 };
 
 /** The answer to an "Ask for a change". `show`: the change it is about; `done`: the draft changed. */

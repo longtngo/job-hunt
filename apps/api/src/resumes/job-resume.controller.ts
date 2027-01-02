@@ -1,4 +1,4 @@
-import { ASK_MAX, JobResumePut } from '@jh/shared';
+import { ASK_MAX, FolderFactAnswer, JobResumePut } from '@jh/shared';
 import { Body, Controller, Delete, Get, HttpCode, Param, ParseIntPipe, Post, Put, Query, StreamableFile } from '@nestjs/common';
 import { z } from 'zod';
 import { parse } from '../parse';
@@ -58,6 +58,19 @@ export class JobResumeController {
 
   @Post(':id/ask/stop') @HttpCode(200) stopAsk(@Param('id', ParseIntPipe) id: number) {
     return this.service.stopAsk(id);
+  }
+
+  /** Looks in the context folders (again), and the press on one found fact (backlog 300). */
+  @Post(':id/facts/look') @HttpCode(200) look(@Param('id', ParseIntPipe) id: number) {
+    return this.service.lookAgain(id);
+  }
+
+  @Post(':id/facts/stop') @HttpCode(200) stopLook(@Param('id', ParseIntPipe) id: number) {
+    return this.service.stopLook(id);
+  }
+
+  @Put(':id/facts/:fact') answerFact(@Param('id', ParseIntPipe) id: number, @Param('fact') fact: string, @Body() body: unknown) {
+    return this.service.answerFact(id, fact, parse(FolderFactAnswer, body));
   }
 
   @Delete(':id') delete(@Param('id', ParseIntPipe) id: number, @Query() query: unknown) {

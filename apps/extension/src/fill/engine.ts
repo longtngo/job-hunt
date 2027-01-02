@@ -1,6 +1,6 @@
 // One fill run in one document, as logic only (design §4 "Extension", I7, I8, I11, I14, I15, I16). The page, the app and
 // the worker are all behind `io`. No value of the user goes into a report.
-import type { FillField, FillItem, FillReply, LeftWhy } from '@jh/shared';
+import type { FileRef, FillField, FillItem, FillReply, LeftWhy } from '@jh/shared';
 import type { Field, Gap } from '@jh/shared/form-scan';
 import { neverSaved } from '@jh/shared/private-answers';
 import type { NotedAnswer } from '../messages';
@@ -32,7 +32,7 @@ const GONE_KEPT = 100;
 /** The app takes 2 MB. */
 const MAX_BODY = 1_800_000;
 
-export type EntryState = 'yours' | 'ai' | 'checked' | 'edited' | 'typed' | 'left' | 'writing' | 'cleared' | 'stuck' /* a question the reader saw and could not read (backlog 5) */ | 'unread';
+export type EntryState = 'yours' | 'ai' | 'checked' | 'edited' | 'typed' | 'left' | 'writing' | 'cleared' | 'draft' /* written with the context folders: not in the page until the person says so (backlog 300) */ | 'stuck' /* a question the reader saw and could not read (backlog 5) */ | 'unread';
 /** Why an ask was not taken, as said under its fields. */
 type Unsent = 'unreached' | 'app-busy' | 'app-old' | 'app-failed';
 const UNSENT: Record<string, Unsent> = { busy: 'app-busy', 'old-app': 'app-old', failed: 'app-failed' };
@@ -58,6 +58,10 @@ export type Entry = {
   taking?: boolean;
   /** `unread`: the AI is reading it. */
   reading?: boolean;
+  /** The draft written with the context folders. It stays while the one from the resume alone stands in its place. */
+  draft?: { value: string; files: FileRef[] };
+  /** The person's Fill it in put it there, as it was or changed by them. */
+  approved?: 'as-is' | 'edited';
 };
 
 /** What a reading by the AI is for (backlog 5): what the code missed; `more`: Something is missing; `one`: the question pointed at; `page`: no form was found. */
@@ -106,6 +110,8 @@ export type EngineIo = {
   /** `resume`: with the first ask after the page's job changed, whether the last file is out of the form. */
   ask: (fields: FillField[], resume?: 'out' | 'stuck') => Promise<AskResult | undefined>;
   poll: () => Promise<PollReply | undefined>;
+  /** That essay of that ask again, without the context folders. */
+  plain?: (run: string, field: string) => Promise<FillReply | undefined>;
   stop: () => unknown;
   report: (state: Record<string, unknown>) => unknown;
   wait: (ms: number) => Promise<void>;
@@ -120,24 +126,28 @@ export type EngineIo = {
 const OURS = new Set<EntryState>(['yours', 'ai', 'checked', 'stuck']);
 const isOpen = (e: Entry) => e.state === 'left' || e.state === 'cleared';
 const toCheck = (e: Entry) => e.state === 'ai' || !!e.unchecked;
+/** Nothing of ours is in the field yet: what stands in it is the person's. */
+const waitsOnPerson = (r: { entry: Entry }) => r.entry.state === 'draft';
 /** The kinds whose words can be written again; a checkbox or a dropdown only when they are one of its options. */
 const AGAIN = new Set<Field['kind']>(['text', 'email', 'tel', 'url', 'number', 'date', 'textarea']);
 
-export function counts(entries: Entry[]): { check: number; left: number; optional: number; writing: number; unread?: number } {
+export function counts(entries: Entry[]): { check: number; left: number; optional: number; writing: number; unread?: number; approve?: number } {
   const n = (test: (e: Entry) => boolean) => entries.filter(test).length;
   const unread = n((e) => e.state === 'unread');
+  const approve = n((e) => e.state === 'draft');
   return {
     check: n(toCheck),
     left: n((e) => e.required && isOpen(e)),
     optional: n((e) => !e.required && isOpen(e)),
     writing: n((e) => e.state === 'writing'),
     ...(unread && { unread }),
+    ...(approve && { approve }),
   };
 }
 
 export const allChecked = (entries: Entry[]): boolean => {
   const c = counts(entries);
-  return c.check + c.left + c.writing + (c.unread ?? 0) === 0;
+  return c.check + c.left + c.writing + (c.unread ?? 0) + (c.approve ?? 0) === 0;
 };
 
 type Rec = {
@@ -247,6 +257,10 @@ export function createEngine(io: EngineIo) {
   let polling = -1;
   let autoAsks = 0;
   let autoFields = 0;
+  /** An ask's essays were written without the folders, which could not be read. */
+  let foldersFailed = false;
+  /** The draft whose tag on the field was pressed; `n` tells one press from the next. */
+  let shown: { id: string; n: number } | undefined;
   let job: FillReply['job'] = null;
   let maybe: FillReply['maybe'];
   /** Which resume the newest ask used, or what it asks about it. */
@@ -345,7 +359,9 @@ export function createEngine(io: EngineIo) {
       changed: over === 'undone' ? recs.filter(changed).length : 0,
       counts: counts(list),
       more: list.filter((e) => e.why === 'more').length,
-      entries: list.map(({ id, label, required, state, why, long, unchecked, basis, taking, reading }) => ({ id, label, required, state, why, long, unchecked, basis, taking, reading })),
+      entries: list.map(({ id, label, required, state, why, long, unchecked, basis, taking, reading, draft, approved }) => ({ id, label, required, state, why, long, unchecked, basis, taking, reading, draft, approved })),
+      ...(foldersFailed && { foldersFailed }),
+      ...(shown && { show: shown }),
       ...(io.read && { ai: aiView() }),
       ...(job && { job }),
       ...(maybe && { maybe }),
@@ -471,6 +487,8 @@ export function createEngine(io: EngineIo) {
     if (s === 'left' || s === 'cleared') {
       if (f.value === '' && (r.at === undefined || value === '')) return;
       set(r, judge(r) === 'theirs' ? 'typed' : markOf(r));
+    } else if (s === 'draft') {
+      if (value !== '') set(r, 'typed');
     } else if (s === 'yours' || s === 'ai' || s === 'checked' || s === 'edited' || s === 'typed' || s === 'stuck') {
       if (value === '') set(r, 'left');
       else if (OURS.has(s)) judge(r);
@@ -536,6 +554,7 @@ export function createEngine(io: EngineIo) {
   function apply(reply: FillReply): void {
     job = reply.job;
     maybe = reply.maybe;
+    foldersFailed ||= !!reply.foldersFailed;
     const done = !reply.items.some((i) => i.state === 'pending');
     // A country's list may bring other lists with it (BambooHR's states): it goes first.
     const first = (r: Rec) => Number(!!r.t.field.found && opens(r.t.field) && /\bcountry\b/i.test(r.entry.label));
@@ -550,6 +569,11 @@ export function createEngine(io: EngineIo) {
       if (!item) set(r, 'left', 'ai-failed');
       else if (item.state === 'left') set(r, 'left', item.why);
       else if (item.state === 'keep') set(r, 'typed');
+      // Never written from here: only the person's Fill it in does that (`approve`).
+      else if (item.state === 'draft') {
+        set(r, 'draft');
+        Object.assign(r.entry, { essay: true, draft: { value: item.value, files: item.files } });
+      }
       else {
         r.queued = true;
         r.item = item;
@@ -616,7 +640,7 @@ export function createEngine(io: EngineIo) {
       // N4: it was tried, through or not. `busy` was not, or the person's presence would restart it for ever.
       if (box && result !== 'busy') due = io.clock() + BUSY_MS;
       if (result === 'ok' || result === 'doubt') {
-        set(r, theirs ? 'edited' : result === 'ok' && r.before === 'checked' ? 'checked' : markOf(r));
+        set(r, theirs ? 'edited' : result === 'ok' && (r.before === 'checked' || r.entry.approved) ? 'checked' : markOf(r));
         r.before = undefined;
         break;
       }
@@ -812,6 +836,7 @@ export function createEngine(io: EngineIo) {
     const g = gen;
     for (const r of chosen) {
       set(r, 'writing');
+      r.entry.draft = r.entry.approved = undefined;
       // What we know of an earlier write stays: the page may show it late.
       Object.assign(r, { run: undefined, queued: false, waits: false });
     }
@@ -1163,6 +1188,11 @@ export function createEngine(io: EngineIo) {
       silent = false;
       dropBoxes();
       for (const r of recs) if (r.entry.state === 'writing' && !r.taking?.length) giveUp(r, 'needs-job');
+      // A draft was written for the job before.
+      for (const r of recs) {
+        r.entry.draft = undefined;
+        if (waitsOnPerson(r)) set(r, 'left', 'needs-job');
+      }
       await Promise.all(inflight);
       if (g !== gen) return;
       swap = swapDue ?? swap;
@@ -1221,7 +1251,7 @@ export function createEngine(io: EngineIo) {
         }
         const r = recs.find((x) => !x.gone && x.entry.id === f.id);
         const ours = r && holds(r) && value ? r : undefined;
-        const theirs = !!ours && (ours.entry.state === 'edited' || judge(ours) === 'theirs');
+        const theirs = !!ours && (ours.entry.state === 'edited' || ours.entry.approved === 'edited' || judge(ours) === 'theirs');
         if (f.kind === 'file') {
           // The resume is told as the file, not as an answer too.
           if (ours?.item?.state === 'file') {
@@ -1291,6 +1321,9 @@ export function createEngine(io: EngineIo) {
         if (r.queued || value === '') return;
         // An earlier write of ours that shows only now keeps its mark.
         set(r, judge(r) === 'theirs' ? 'typed' : markOf(r));
+      } else if (waitsOnPerson(r)) {
+        if (value === '') return;
+        set(r, 'typed');
       } else if (value === '') {
         if (r.entry.state === 'left' || r.entry.state === 'cleared') return;
         set(r, 'left');
@@ -1304,6 +1337,71 @@ export function createEngine(io: EngineIo) {
         else if (!changed) return;
       }
       emit();
+    },
+
+    /** The tag of a draft was pressed: the panel opens it. */
+    show(id: string): void {
+      shown = { id, n: (shown?.n ?? 0) + 1 };
+      emit();
+    },
+
+    /** Fill it in: the draft, as the person left it, goes in the page and counts as checked. */
+    async approve(id: string, value: string): Promise<void> {
+      const r = rec(id);
+      const draft = r?.entry.draft;
+      if (!r || !draft || !value.trim() || dead()) return;
+      if (moved()) return newPage();
+      // The setter goes past maxlength, and the person may have made it longer.
+      if (r.t.field.maxLength !== undefined && value.length > r.t.field.maxLength) {
+        if (!ours(r)) set(r, 'draft', 'too-long');
+        return emit();
+      }
+      const g = gen;
+      // The one from the resume alone stands there: it comes out first, unless the person changed it.
+      if (ours(r)) {
+        if (judge(r) !== 'ours') return;
+        if (!(await io.restore(r.t, r.was!, io.topIdle, r.wrote, takeStop.signal).catch(() => false)) || g !== gen) return;
+        r.wrote = undefined;
+      } else if (r.entry.state !== 'draft' && r.entry.state !== 'left') return;
+      over = undefined;
+      set(r, 'writing');
+      r.entry.approved = value === draft.value ? 'as-is' : 'edited';
+      r.queued = true;
+      r.item = { id: r.sentId!, required: r.entry.required, state: 'fill', value, from: 'ai' };
+      Object.assign(r.entry, { quote: undefined, basis: undefined, saved: undefined });
+      await write(r, r.item, g);
+      // Not in the page: the draft is not lost, and it says why.
+      if (g === gen && (r.entry.state as EntryState) === 'left') {
+        const { why } = r.entry;
+        r.entry.approved = undefined;
+        set(r, 'draft', why);
+        emit();
+      }
+    },
+
+    /** Write it without my files: that essay again from the resume alone, which then goes in as any other does. */
+    async writePlain(id: string): Promise<void> {
+      const r = rec(id);
+      if (!r?.entry.draft || (r.entry.state !== 'draft' && r.entry.state !== 'left') || !io.plain || dead()) return;
+      if (moved()) return newPage();
+      const g = gen;
+      over = undefined;
+      set(r, 'writing');
+      // Its answer may be the one of a poll that was already out.
+      r.queued = true;
+      emit();
+      const reply = await io.plain(r.run!, r.sentId!).catch(() => undefined);
+      r.queued = false;
+      if (g !== gen) return;
+      if (!reply) {
+        set(r, 'draft', 'app-failed');
+        return emit();
+      }
+      landed = io.clock();
+      live.add(reply.id);
+      apply(reply);
+      emit();
+      void poll();
     },
 
     async clear(id: string): Promise<void> {

@@ -24,7 +24,7 @@ let app: NestExpressApplication;
 let port: number;
 beforeAll(async () => {
   s = await setup();
-  const mod = await Test.createTestingModule({ controllers: [SentFormsController, FillController, OtherController], providers: [{ provide: SentFormsService, useValue: new SentFormsService(s.h, s.now, s.jobs, s.links, s.home) }, { provide: JobsService, useValue: s.jobs }, { provide: FillService, useValue: new FillService(s.h, s.models, s.now, s.answers, s.home, s.jobResumes, s.links) }, { provide: FormReads, useValue: new FormReads(s.h, s.models, s.now, s.answers) }] }).compile();
+  const mod = await Test.createTestingModule({ controllers: [SentFormsController, FillController, OtherController], providers: [{ provide: SentFormsService, useValue: new SentFormsService(s.h, s.now, s.jobs, s.links, s.home) }, { provide: JobsService, useValue: s.jobs }, { provide: FillService, useValue: new FillService(s.h, s.models, s.now, s.answers, s.home, s.jobResumes, s.links, s.folders) }, { provide: FormReads, useValue: new FormReads(s.h, s.models, s.now, s.answers) }] }).compile();
   app = mod.createNestApplication<NestExpressApplication>();
   configureApp(app);
   await app.listen(0, '127.0.0.1');

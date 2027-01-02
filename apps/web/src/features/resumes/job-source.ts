@@ -1,8 +1,9 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query';
-import type { JobResumePut, JobResumeView, ReviewView } from '@jh/shared';
+import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query';
+import { plural, type JobResumePut, type JobResumeView, type ReviewView } from '@jh/shared';
 import { ApiError } from '@/api/client';
 import { type As, approvedNews, downloadJobResume, jobResumeKey, useApproveJobResume, useAskJobResume, useStopAskJobResume, useGeneralResume, useJobResume, useJobResumeAct, usePutJobResume, useUndoJobResume } from '@/api/hooks';
 import { toast } from '@/lib/messages';
+import { openFacts } from './FoundFacts';
 import { putChanges, type Patch, type ReviewSource } from './review-source';
 import { named } from './status';
 
@@ -38,14 +39,18 @@ export function useJobSource(jobId: number) {
   const general = useGeneralResume(true).data;
   const mine = general && !general.approvedAt ? 'uploaded' : 'general';
   const view = read.data;
+  const waiting = openFacts(view);
+  // A press on a found fact saves too: Approve waits for it as it does for any save.
+  const writing = useIsMutating({ mutationKey: ['job-resume', jobId], exact: true }) > 0;
   const source: Omit<ReviewSource, 'back' | 'boxes' | 'empty' | 'career'> = {
     key: jobSourceKey(jobId),
     title: view ? `Resume for ${named(view.company) || view.title}` : 'Resume',
     // Once: a title that stands in the heading is not said under it.
-    sub: () => (view && named(view.company) ? view.title : undefined),
+    sub: () => (waiting ? `${plural(waiting, 'fact')} not answered` : view && named(view.company) ? view.title : undefined),
+    waiting,
     view: { data: view?.review ?? undefined, isPending: read.isPending, refetch: read.refetch },
     put: (patch) => put.mutateAsync((v) => toJobPut(v, patch)).then(shown),
-    putting: put.isPending,
+    putting: writing,
     approve,
     download,
     words: { box: 'Also in the post, not on your resume', legend: '× I have not', counts: false, none: `No changes. Your ${mine} resume already fits this post.` },

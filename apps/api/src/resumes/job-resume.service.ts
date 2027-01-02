@@ -1,12 +1,14 @@
-import { JobResumeCall, postText, prompts, ResumeAskCall, ResumeDoc, WORDING_REFUSED, WordingDraft, type Career, type WordingChange, type JobResumeAsked, type JobResumePut, type JobResumeRow, type JobResumeState, type JobResumeView, type Outdated, type ReviewView } from '@jh/shared';
+import { JobResumeCall, postText, prompts, ResumeAskCall, ResumeFactsCall, type FolderFact, type FolderFactAnswer, type FolderFacts, ResumeDoc, WORDING_REFUSED, WordingDraft, type Career, type WordingChange, type JobResumeAsked, type JobResumePut, type JobResumeRow, type JobResumeState, type JobResumeView, type Outdated, type ReviewView } from '@jh/shared';
 import { ConflictException, Inject, Injectable, Logger, NotFoundException, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { and, eq, inArray, isNotNull } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import type { Models } from '../ai/models';
+import { FOLDERS_FOR, type FoldersFor } from '../ai-tools/ai-tools.service';
+import { withFolders, type Models } from '../ai/models';
 import { TIMEOUT_MS } from '../ai/tasks';
 import { readCareer, saveCareer, type CareerRow } from '../career/state';
 import { sourceText } from '../career/text';
+import { FolderUse } from '../context-folders/context-folders';
 import type { DbHandle } from '../db/db';
 import { jobs, resumeDrafts, resumes } from '../db/schema';
 import { DB } from '../db/tokens';
@@ -16,6 +18,7 @@ import { readOutput } from '../learning/state';
 import { AI_MODELS } from '../pipeline/pipeline.module';
 import { PipelineService } from '../pipeline/pipeline.service';
 import { storedApply } from '../profile/profile.service';
+import { readTexts } from '../skills/report-text';
 import { SkillsView } from '../skills/skills-view';
 import { newestRead } from '../skills/state';
 import { storedObject } from '../stored-json';
@@ -23,6 +26,7 @@ import { jobResumeName } from './current';
 import { answered, applied, askAi, draftIn, itChanged, keptOff, matchOf, mayLand, mustBeOn, mySkills, places, profileOf, putBack, recordOf, skillNames, stillRead, storedMatches, warnNotSaved, whyFailed } from './draft-run';
 import { asCall, askedFor, askInput, askSaid } from './job-ask';
 import { arrange } from './job-document';
+import { answerFact, checkedFacts, withFound } from './job-facts';
 import { fromJobReply, jobPromptInput, type SentLine } from './job-proposal';
 import { openFigure } from './job-check';
 import { answerTerm, boxOf, sayYes, shownOf } from './job-put';
@@ -86,6 +90,8 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
   private readonly asking = new Map<number, AbortController>();
   /** `outdatedOf` per job, while what it was read from is the same. */
   private readonly outdated = new Map<number, { key: string; value: Outdated | null }>();
+  /** The look in the context folders a job may have out (backlog 300): as `asking`. */
+  private readonly looking = new Map<number, AbortController>();
   timeoutMs = TIMEOUT_MS.jobResume;
   askTimeoutMs = TIMEOUT_MS.resumeAsk;
 
@@ -97,6 +103,7 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
     @Inject(AI_MODELS) private readonly models: Models,
     @Inject(CLOCK) private readonly now: () => number,
     private readonly skills: SkillsView,
+    @Inject(FOLDERS_FOR) private readonly foldersFor: FoldersFor,
   ) {}
 
   private get db() {
@@ -108,7 +115,7 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
   }
 
   onModuleDestroy(): void {
-    for (const ac of [...this.runs.values(), ...this.asking.values()]) ac.abort();
+    for (const ac of [...this.runs.values(), ...this.asking.values(), ...this.looking.values()]) ac.abort();
   }
 
   draftRow(jobId: number) {
@@ -284,6 +291,8 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
       same: this.jobsService.appliedAtCompany(jobId),
       undo: slot ? { was: slot.was, at: slot.at } : null,
       ...(this.asking.has(jobId) && { asking: true as const }),
+      ...(this.looking.has(jobId) && { looking: true as const }),
+      ...(state === 'draft' && this.useFolders() && { folders: true as const }),
     };
   }
 
@@ -346,7 +355,7 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
   }
 
   private halt(jobId: number): void {
-    for (const out of [this.runs, this.asking]) {
+    for (const out of [this.runs, this.asking, this.looking]) {
       out.get(jobId)?.abort();
       out.delete(jobId);
     }
@@ -386,6 +395,8 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
       const { draft, dropped } = fromJobReply({ reply, terms, ctx, offers, sent, newId: randomUUID });
       this.log.log({ event: 'job-resume-checked', ...dropped });
       this.land(jobId, draft, career);
+      this.runs.delete(jobId);
+      if (this.useFolders()) void this.look(jobId).catch(warnNotSaved(this.log, 'job-resume-facts-not-saved'));
       this.log.log({ event: 'job-resume-made', terms: draft.terms.length, changes: draft.changes.length, missing: draft.missing.length, ms: this.now() - started, costUsd });
     } catch (e) {
       if (signal.aborted) return;
@@ -394,6 +405,97 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
       this.db.update(resumeDrafts).set({ findingAt: null, state: 'failed', error: `${why.charAt(0).toUpperCase()}${why.slice(1)}.`, updatedAt: new Date(this.now()) }).where(eq(resumeDrafts.jobId, jobId)).run();
       this.log.warn({ event: 'job-resume-failed', kind, ms: this.now() - started });
     }
+  }
+
+  /** The switch is on for the resume maker, whether or not the folders can be read now. */
+  private useFolders(): boolean {
+    const { servers, refused } = this.foldersFor('resume');
+    return refused || servers.length > 0;
+  }
+
+  /** Starts a look in the context folders for what this job's post asks for and the record does not say. The draft can be worked on meanwhile. */
+  async lookAgain(jobId: number): Promise<JobResumeView> {
+    this.known(jobId);
+    this.free(jobId);
+    if (!this.useFolders()) throw new ConflictException('The resume maker may not use your context folders. Switch them on in Settings.');
+    if (!this.readyDraft(jobId)) throw itChanged();
+    if (!this.looking.has(jobId)) void this.look(jobId).catch(warnNotSaved(this.log, 'job-resume-facts-not-saved'));
+    return this.get(jobId);
+  }
+
+  async stopLook(jobId: number): Promise<JobResumeView> {
+    this.known(jobId);
+    const ac = this.looking.get(jobId);
+    if (ac) {
+      ac.abort();
+      this.looking.delete(jobId);
+      this.keepFacts(jobId, 'stopped', []);
+    }
+    return this.get(jobId);
+  }
+
+  /** What a look came to, on the draft as it stands now. Its time stays: a window that is open may go on saving over it. */
+  private keepFacts(jobId: number, state: FolderFacts['state'], items: FolderFact[]): void {
+    const ready = this.readyDraft(jobId);
+    if (!ready || isLocked(this.handle, jobId)) return;
+    const draft = { ...ready.draft, folders: withFound(ready.draft.folders, state, items) };
+    this.db.update(resumeDrafts).set({ draftJson: JSON.stringify(draft) }).where(eq(resumeDrafts.jobId, jobId)).run();
+  }
+
+  private async look(jobId: number): Promise<void> {
+    const ac = new AbortController();
+    this.looking.set(jobId, ac);
+    const started = this.now();
+    try {
+      const { servers } = this.foldersFor('resume');
+      if (!servers.length) throw new Error('The context folders cannot be read.');
+      const base = await this.base();
+      const { record, ctx, source, city, prompt: { input } } = this.material(jobId, base);
+      const use = new FolderUse();
+      const { output: reply, costUsd } = await askAi({
+        models: withFolders(this.models, 'resumeFacts', { servers, use }), pipeline: this.pipeline, task: 'resumeFacts', schema: ResumeFactsCall, signal: ac.signal, ms: TIMEOUT_MS.resumeFacts,
+        prompt: prompts.resumeFacts({ post: input.post, jobs: input.jobs, lines: input.lines.map(({ job, text }) => ({ job, text })), calls: servers[0].calls }),
+        refused: () => this.log.warn({ event: 'job-resume-facts-refused' }),
+      });
+      // Only what it read: a quote from any other file proves nothing.
+      const named = [...new Set(reply.facts.map((f) => f.path))].filter((p) => use.read.has(p));
+      const texts = await readTexts(servers.flatMap((s) => s.folders ?? []), named, ac.signal);
+      if (ac.signal.aborted) return;
+      const { items, dropped } = checkedFacts({ reply, use, texts, post: input.post, record, ctx, source, city, newId: randomUUID });
+      this.log.log({ event: 'job-resume-facts', ...dropped, found: items.length, read: use.read.size, ms: this.now() - started, costUsd });
+      if (!use.any && use.failed) throw new Error('The context folders gave an error.');
+      this.keepFacts(jobId, items.length ? 'found' : 'none', items);
+    } catch (e) {
+      if (ac.signal.aborted) return;
+      this.log.warn({ event: 'job-resume-facts-failed', kind: whyFailed(e).kind, ms: this.now() - started });
+      this.keepFacts(jobId, 'failed', []);
+    } finally {
+      if (this.looking.get(jobId) === ac) this.looking.delete(jobId);
+    }
+  }
+
+  /** Yes, "Leave it out", or the Undo of either, on one found fact: the record and the draft, all or nothing. */
+  async answerFact(jobId: number, fact: string, { updatedAt, answer }: FolderFactAnswer): Promise<JobResumeView> {
+    this.known(jobId);
+    this.free(jobId);
+    const base = await this.base();
+    this.known(jobId);
+    this.free(jobId);
+    // No await from here.
+    this.db.transaction(() => {
+      stillRead(this.handle);
+      const ready = this.readyDraft(jobId);
+      if (!ready) throw itChanged();
+      if (ready.row.updatedAt.getTime() !== updatedAt) throw new ConflictException(WORDING_REFUSED.otherWindow);
+      const { career, record, ctx } = this.context(base);
+      const { draft } = rebase(ready.draft, ctx);
+      const written = answerFact(draft, record, fact, answer, ctx, randomUUID, this.now());
+      if (written) saveCareer(this.handle, written);
+      // A draft that cannot be shown is not written.
+      this.sure(this.build(draft, written ?? record));
+      this.write(jobId, { draftJson: JSON.stringify(draft), recordVersion: written ? readCareer(this.handle).version : career.version, updatedAt: new Date(this.now()) });
+    });
+    return this.get(jobId);
   }
 
   /** "Ask for a change" (backlog 250): the AI's answer to one request, on the draft as it stands when the answer comes. It answers when that
@@ -624,6 +726,7 @@ export class JobResumeService implements OnModuleInit, OnModuleDestroy {
     const { draft } = rebase(sheet.draft, ctx);
     delete draft.wrote;
     delete draft.stays;
+    delete draft.folders;
     this.write(jobId, { state: 'ready', error: null, draftJson: JSON.stringify(draft), recordVersion: career.version, undoJson: null, undoPdf: null, updatedAt: new Date(this.now()) });
     return this.get(jobId);
   }

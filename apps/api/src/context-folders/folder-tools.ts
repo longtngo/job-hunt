@@ -1,7 +1,7 @@
 import type { ClaudeCodeSettings } from 'ai-sdk-provider-claude-code';
 import { realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { type ContextFolders, FolderSession, isFileName, nameOf, whyNot } from './context-folders';
+import { type ContextFolders, FolderSession, type FolderUse, isFileName, nameOf, whyNot } from './context-folders';
 
 /** Claude's own file tools, answered by the app: no such call reaches a file. */
 export const FOLDER_TOOLS = ['Read', 'Grep'];
@@ -33,9 +33,9 @@ const whole = (v: unknown): number | undefined => (v === undefined || v === null
  * closed: these tools are not in `allowedTools`, so without the first one the CLI refuses all but its empty work folder, and
  * without the second the AI reads the stand-in.
  */
-export function folderHooks(folders: ContextFolders, calls: number, workFolder: string): Record<'PreToolUse' | 'PostToolUse', Matchers> {
+export function folderHooks(folders: ContextFolders, calls: number, workFolder: string, use?: FolderUse): Record<'PreToolUse' | 'PostToolUse', Matchers> {
   const cwd = realpathSync(workFolder); // the CLI names files by the real path, also when the data folder is a link
-  const session = new FolderSession(folders, calls);
+  const session = new FolderSession(folders, calls, use);
   const answers = new Map<string, string>();
   const standIn = join(cwd, STAND_IN);
   writeFileSync(standIn, 'The context folders gave no answer.\n');

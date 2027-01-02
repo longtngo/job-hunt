@@ -1,10 +1,10 @@
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { CONTEXT_FOLDERS, MCP_FEATURES, parseCommand, TOOL_CALLS_DEFAULT, type AddServer, type ChatSource, type McpFeature, type McpServerView, type McpTest, type PatchServer, type DeleteServer, type ProbeBody, type ReportsFolder } from '@jh/shared';
+import { CONTEXT_FOLDERS, foldersOnly, MCP_FEATURES, parseCommand, TOOL_CALLS_DEFAULT, type AddServer, type ChatSource, type McpFeature, type McpServerView, type McpTest, type PatchServer, type DeleteServer, type ProbeBody, type ReportsFolder } from '@jh/shared';
 import { and, eq } from 'drizzle-orm';
 import { realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, sep } from 'node:path';
-import type { Config } from '../config';
+import { readConfig, type Config } from '../config';
 import type { DbHandle } from '../db/db';
 import { mcpServers, profile } from '../db/schema';
 import { DB } from '../db/tokens';
@@ -63,7 +63,7 @@ const toolsOf = (test: McpTest | null) => (test?.tools ?? []).flatMap((t) => saf
 /** Every row that ticks a feature, in id order, with its key and why it is not in use (none: in use). The one place the use rule lives. */
 function tickedRows(handle: DbHandle, cfg: Pick<Config, 'allowCustomMcp'>, feature: McpFeature, home: string) {
   return handle.db.select().from(mcpServers).orderBy(mcpServers.id).all().flatMap((r) => {
-    if (!(JSON.parse(r.featuresJson) as string[]).includes(feature)) return [];
+    if (!(JSON.parse(r.featuresJson) as string[]).includes(feature) || (r.kind === 'custom' && foldersOnly(feature))) return [];
     const test = JSON.parse(r.testJson ?? 'null') as McpTest | null;
     const c = r.kind === 'reports' ? reportsConfig(r.configJson) : null;
     const why: ChatSource['why'] = !r.enabled ? 'off' : r.kind === 'custom' && !cfg.allowCustomMcp ? 'custom-off' : c && refusedRoot(cfg, home, c) !== undefined ? 'refused' : test?.ok === false ? 'test-failed' : undefined;
@@ -98,6 +98,14 @@ export function enabledFor(handle: DbHandle, cfg: Pick<Config, 'allowCustomMcp'>
     tools: c ? [] : toolsOf(test),
   }]));
 }
+
+/** The context folders a task of the app may use; `refused`: they are switched on for it, and cannot be read. Read on every call. */
+export type FoldersFor = (feature: 'essay' | 'resume') => { servers: ReturnType<typeof enabledFor>; refused: boolean };
+export const FOLDERS_FOR = Symbol('FOLDERS_FOR');
+export const foldersFor = (handle: DbHandle): FoldersFor => (feature) => {
+  const cfg = readConfig();
+  return { servers: enabledFor(handle, cfg, feature), refused: tickedFor(handle, cfg, feature).some((s) => s.why === 'refused' || s.why === 'test-failed') };
+};
 
 /** Every server a feature ticks, in id order, with why a ticked one is not in use. */
 export function tickedFor(handle: DbHandle, cfg: Pick<Config, 'allowCustomMcp'>, feature: McpFeature, home = homedir()): ChatSource[] {
@@ -142,7 +150,7 @@ export class AiToolsService {
       r = await checked([root]);
       const folders = r.folders?.[0] ?? [];
       const include = checkInclude(body.root, body.include, folders); // the folder as typed
-      row = { ...base, kind: 'reports', configJson: JSON.stringify({ roots: [{ root, include, folders }] } satisfies ReportsCfg), featuresJson: JSON.stringify(['chat']) };
+      row = { ...base, kind: 'reports', configJson: JSON.stringify({ roots: [{ root, include, folders }] } satisfies ReportsCfg), featuresJson: JSON.stringify(MCP_FEATURES.map((f) => f.id)) };
     }
     try {
       const { id } = this.handle.db.insert(mcpServers).values({ ...row, testJson: JSON.stringify(testOf(r)) }).returning({ id: mcpServers.id }).get();
@@ -163,7 +171,7 @@ export class AiToolsService {
     let patchedLog: string | undefined;
     if (body.name !== undefined) set.name = body.name;
     if (body.enabled !== undefined) set.enabled = body.enabled;
-    if (body.features !== undefined) set.featuresJson = JSON.stringify([...new Set(body.features)]);
+    if (body.features !== undefined) set.featuresJson = JSON.stringify([...new Set(body.features)].filter((f) => row.kind === 'reports' || !foldersOnly(f)));
     if (body.command !== undefined) {
       const { argv, r } = await this.probeCustom(body.command);
       set.configJson = JSON.stringify({ argv });
@@ -295,7 +303,7 @@ function checkInclude(root: string, include: string[], folders: ReportsFolder[],
 /** Context folders with a root refused at launch shows a failed test naming it, computed here and never stored: the chip says "Not working" for the reason the folder rule gives. */
 function view(r: Row, { cfg, home }: AiToolsOpts): McpServerView {
   const stored = r.testJson ? (JSON.parse(r.testJson) as McpTest) : null;
-  const base = { id: r.id, name: nameOf(r), enabled: r.enabled, features: (JSON.parse(r.featuresJson) as string[]).filter((f): f is McpFeature => MCP_FEATURES.some((x) => x.id === f)), test: stored };
+  const base = { id: r.id, name: nameOf(r), enabled: r.enabled, features: (JSON.parse(r.featuresJson) as string[]).filter((f): f is McpFeature => MCP_FEATURES.some((x) => x.id === f) && (r.kind === 'reports' || !foldersOnly(f as McpFeature))), test: stored };
   if (r.kind !== 'reports') return { ...base, kind: 'custom', argv: (JSON.parse(r.configJson) as { argv: string[] }).argv };
   const c = reportsConfig(r.configJson);
   const roots = c.roots.map((x) => ({ name: rootName(x.root), ...x, refused: rootProblem(cfg, home, x.root) }));

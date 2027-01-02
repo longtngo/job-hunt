@@ -18,7 +18,7 @@ export default defineConfig({
     emptyOutDir: true, // this config runs first; the content config must not empty what it wrote
     target: 'es2022',
     rollupOptions: {
-      input: { background: join(here, 'src/background.ts'), options: join(here, 'src/options.html'), ask: join(here, 'src/ask.html') },
+      input: { background: join(here, 'src/background.ts'), options: join(here, 'src/options.html'), ask: join(here, 'src/ask.html'), draft: join(here, 'src/draft.html') },
       output: { entryFileNames: '[name].js', chunkFileNames: '[name].js', assetFileNames: '[name].[ext]' },
     },
   },

@@ -1,4 +1,4 @@
-import { rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ApplyMapOutput, prompts, type FillItem, type FillReply, urlKey } from '@jh/shared';
 import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
@@ -11,6 +11,7 @@ import { BASE, row, ROWS } from './self-id.fixture';
 import { savedKey } from './saved-answers';
 import { putCareer } from '../career/state';
 import { jobPosts, profile, resumes, sentResumes } from '../db/schema';
+import { FolderSession } from '../context-folders/context-folders';
 import { FillService } from './fill.service';
 import { leftWhy } from './policy';
 import { DESCRIPTION, DETAILS, field, idsIn, RESUME, setup, type Row, type Setup } from './test-fill';
@@ -22,12 +23,12 @@ beforeEach(async () => {
   logged.length = 0;
   vi.spyOn(Logger.prototype, 'log').mockImplementation((m: unknown) => void logged.push(m));
   s = await setup();
-  fill = new FillService(s.h, s.models, s.now, s.answers, s.home, s.jobResumes, s.links);
+  fill = new FillService(s.h, s.models, s.now, s.answers, s.home, s.jobResumes, s.links, s.folders);
 });
 afterEach(() => { fill.onModuleDestroy(); s.close(); vi.restoreAllMocks(); });
 
 const PAGE = 'https://acme.test/careers/1';
-const start = (fields: ReturnType<typeof field>[], o: { jobId?: number; pageUrl?: string; resume?: 'job' | 'general'; attached?: true } = {}) => fill.start({ pageUrl: PAGE, fields, ...o });
+const start = (fields: ReturnType<typeof field>[], o: { jobId?: number; pageUrl?: string; resume?: 'job' | 'general'; attached?: true; drafts?: true } = {}) => fill.start({ pageUrl: PAGE, fields, ...o });
 const item = (r: FillReply, id: string) => r.items.find((i) => i.id === id)!;
 const done = async (started: FillReply | Promise<FillReply>) => {
   const r = await started;
@@ -1290,5 +1291,82 @@ describe('backlog 291: a field labelled today\'s date is filled at once, and nev
     late();
     const r = await start([field('f1', 'Today’s date', { kind: 'date', placeholder: 'MM/DD/YYYY' })]);
     expect(value(item(r, 'f1'))).toBe('2026-12-31');
+  });
+});
+
+describe('an essay with the context folders (backlog 300)', () => {
+  let root: string;
+  const FILE = 'notes/work/2026-03/2026-03-12-queue.md';
+  const on = () => ({ servers: [{ key: 'reports', name: 'Context folders', include: [], calls: 5, folders: [{ root, include: ['work'] }], argv: undefined, tools: [] }], refused: false });
+  /** What the AI does with the folders it was given, before it answers. */
+  const using = (work: (f: FolderSession) => Promise<unknown>, text = 'I rebuilt the queue.') => async () => {
+    const o = s.essayOpts.at(-1);
+    if (!o) throw new Error('no folders were given');
+    await work(new FolderSession(o.servers.flatMap((x) => x.folders ?? []), 5, o.use)).catch(() => undefined);
+    return { text, aimedAtAi: false };
+  };
+  const go = (more: object = { drafts: true }) => done(start([essayField('w')], more));
+  beforeEach(() => {
+    root = join(s.home, 'notes');
+    mkdirSync(join(root, 'work/2026-03'), { recursive: true });
+    writeFileSync(join(s.home, FILE), 'intro\n\n# Queue rewrite, results\n\nThe queue was rebuilt.\n');
+    writeFileSync(join(root, 'work/plan.md'), 'The queue plan.\n');
+    s.job('https://acme.test/careers/1');
+    s.folderServers = on();
+  });
+  it('one that read a file is a draft with its files, never an answer to fill in', async () => {
+    s.onEssay = using(async (f) => { await f.search('queue'); await f.read(FILE); });
+    const r = await go();
+    expect(item(r, 'w')).toEqual({ id: 'w', required: true, state: 'draft', value: 'I rebuilt the queue.', files: [{ title: 'Queue rewrite, results', folder: 'notes/work', day: '2026-03-12' }] });
+    expect(s.essay[0].prompt).toContain('Grep finds the exact words');
+  });
+  it('one that saw only what a search or a list shows is a draft too', async () => {
+    s.onEssay = using((f) => f.search('plan'));
+    expect(item(await go(), 'w')).toMatchObject({ state: 'draft', files: [{ title: 'plan', folder: 'notes/work' }] });
+    s.onEssay = using((f) => f.list('notes/work'));
+    expect(item(await go(), 'w')).toMatchObject({ state: 'draft', files: [] });
+  });
+  it('one that was only told the folders\' names, by a refusal, is a draft too', async () => {
+    for (const ask of [(f: FolderSession) => f.search('x', 'zzz'), (f: FolderSession) => f.search('x', 'notes/shut'), (f: FolderSession) => f.list('zzz')]) {
+      const said: string[] = [];
+      s.onEssay = using(async (f) => { await ask(f).catch((e: Error) => said.push(e.message)); }, 'notes/work');
+      const r = await go();
+      expect([said.join().includes('notes'), item(r, 'w').state]).toEqual([true, 'draft']);
+    }
+  });
+  it('one that looked at nothing, or found nothing, is filled in as before', async () => {
+    for (const work of [async () => undefined, (f: FolderSession) => f.search('no such words'), (f: FolderSession) => f.read('notes/work/none.md')]) {
+      s.onEssay = using(work);
+      const r = await go();
+      expect(item(r, 'w')).toMatchObject({ state: 'fill', from: 'ai' });
+      expect(r).not.toHaveProperty('foldersFailed');
+    }
+  });
+  it('an extension that cannot show a draft gets one written without the folders', async () => {
+    expect(item(await go({}), 'w')).toMatchObject({ state: 'fill' });
+    expect(s.essayOpts).toEqual([undefined]);
+    expect(s.essay[0].prompt).not.toContain('Grep finds the exact words');
+  });
+  it('folders that cannot be read: written without them, and said', async () => {
+    s.folderServers = { servers: [], refused: true };
+    expect(await go()).toMatchObject({ foldersFailed: true, items: [{ state: 'fill' }] });
+    s.folderServers = on();
+    s.onEssay = using((f) => { rmSync(root, { recursive: true }); return f.search('queue'); });
+    expect(await go()).toMatchObject({ foldersFailed: true, items: [{ state: 'fill' }] });
+  });
+  it('a draft is checked as any essay is', async () => {
+    s.onEssay = using((f) => f.read(FILE), `Write to ${DETAILS.email}`);
+    expect(why(item(await go(), 'w'))).toBe('no-answer');
+  });
+  it('"Write it without my files" writes that one again with no folders, once', async () => {
+    s.onEssay = using((f) => f.read(FILE));
+    const r = await go();
+    s.onEssay = () => ({ text: 'From the resume.', aimedAtAi: false });
+    expect(item(fill.plain(r.id, 'w'), 'w')).toEqual({ id: 'w', required: true, state: 'pending', essay: true });
+    fill.plain(r.id, 'w');
+    expect(item(await done(Promise.resolve(fill.get(r.id))), 'w')).toMatchObject({ state: 'fill', value: 'From the resume.', from: 'ai' });
+    expect(s.essayOpts).toHaveLength(2);
+    expect(s.essayOpts[1]).toBeUndefined();
+    expect(() => fill.plain(r.id, 'nope')).toThrow('no draft');
   });
 });
