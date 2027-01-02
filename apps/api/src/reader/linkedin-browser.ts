@@ -14,24 +14,13 @@ export type CheckResult = { kind: 'ok' | 'wall' } | { kind: 'error'; reason: 'ch
 export type ReadOutcome = { kind: 'ok' | 'wall'; wall?: 'authwall' | 'login' | 'checkpoint' | 'password'; session: boolean };
 export type LinkedinBrowserOptions = {
   home: string;
-  /** Pacing for LinkedIn pages; read() and check() throw 'no lane' without one (the apply browser reads no LinkedIn). */
+  /** Pacing for LinkedIn pages; read() and check() throw 'no lane' without one. */
   lane?: LinkedinLane;
-  /** Profile directory under home. Default 'chrome-profile'. */
-  profileDir?: string;
   /** Logger name. Default 'linkedin-browser'. */
   name?: string;
   /** Fake-reader mode: Chrome resolves no host name, so no page reaches the network. */
   offline?: boolean;
-  /** With offline: 127.0.0.1 still resolves (a local fixture server). */
-  allowLoopback?: boolean;
-  serviceWorkers?: 'block';
-  /** Runs before each launch, on the profile directory. */
-  prepare?: (dir: string) => void;
-  /** Runs after each launch, before context() resolves; a throw closes the context and fails the launch. */
-  onContext?: (ctx: BrowserContext) => Promise<void>;
   launch?: PersistentLauncher;
-  /** Before every launch and after a failed one, kills the verified Chrome still holding the profile (the apply browser: a frozen launch leaves one no pid was recorded for). */
-  reapOrphan?: boolean;
   now?: () => number;
   /** The browser's own UA (tests); default: read from a throwaway headless Chrome. */
   userAgent?: () => Promise<string>;
@@ -183,7 +172,6 @@ async function wallOf(page: Pick<Page, 'url' | '$'>): Promise<ReadOutcome['wall'
 
 /** In offline (fake-reader) mode every Chrome this file starts resolves no host name. */
 const OFFLINE_ARG = '--host-resolver-rules=MAP * ~NOTFOUND';
-const LOOPBACK_ARG = `${OFFLINE_ARG}, EXCLUDE 127.0.0.1`;
 
 /** The UA of a throwaway headless Chrome. Its browser is closed once the lookup settles or gives up at 10 s. */
 async function chromeUserAgent(args: string[]): Promise<string> {
@@ -316,18 +304,17 @@ export class LinkedinBrowser {
   }
 
   private get dir() {
-    return join(this.opts.home, this.opts.profileDir ?? 'chrome-profile');
+    return join(this.opts.home, 'chrome-profile');
   }
 
   private async launch(): Promise<BrowserContext> {
     const launcher = this.opts.launch ?? ((dir, o) => chromium.launchPersistentContext(dir, o));
     this.launching = true;
-    await this.reap();
     const deadline = this.now() + LAUNCH_BOUND_MS;
     let late = false;
     const launching = (async () => {
       // One extra Chrome start per instance learns the UA; a failed lookup is retried on the next launch.
-      const offline = this.opts.offline ? [this.opts.allowLoopback ? LOOPBACK_ARG : OFFLINE_ARG] : [];
+      const offline = this.opts.offline ? [OFFLINE_ARG] : [];
       // A lookup that never answers would otherwise be cached and block every later launch: bounded, then retried.
       this.ua ??= (async () => {
         const lookup = (this.opts.userAgent ?? (() => chromeUserAgent(offline)))();
@@ -340,24 +327,15 @@ export class LinkedinBrowser {
       const ua = await this.ua;
       // The bound already fired and a retry may own the profile: never open a second context on it (I1).
       if (late) throw new Error('launch abandoned at the bound');
-      this.opts.prepare?.(this.dir);
-      const ctx = await launcher(this.dir, {
+      return launcher(this.dir, {
         ...launchOptions(),
         headless: true,
         viewport: { width: 1366, height: 900 },
         userAgent: ua.replace('HeadlessChrome', 'Chrome'),
         args: ['--disable-blink-features=AutomationControlled', ...offline],
-        ...(this.opts.serviceWorkers && { serviceWorkers: this.opts.serviceWorkers }),
         // Playwright's own launch timeout ends at our bound and kills that Chrome: no late success past it.
         timeout: Math.max(1, deadline - this.now()),
       });
-      try {
-        await this.opts.onContext?.(ctx);
-      } catch (e) {
-        await ctx.close().catch(() => undefined);
-        throw e;
-      }
-      return ctx;
     })();
     // A launch that finishes after the bound would hold the profile beside the next one (I1): close it.
     launching.then((c) => void (late && c.close().catch(() => undefined)), () => undefined);
@@ -383,7 +361,6 @@ export class LinkedinBrowser {
       const cause = locked ? 'locked' : late ? 'timed-out' : NOT_INSTALLED.test(messageOf(e)) ? 'not-installed' : 'other';
       // The name only: Playwright's text carries paths and Chrome's own log (I13).
       this.log.warn({ event: 'chrome-launch', outcome: 'failed', cause, error: errName(e) });
-      await this.reap();
       throw locked ? new ReaderError('chrome_locked') : new ChromeStartError(messageOf(e));
     } finally {
       this.launching = false;
@@ -538,20 +515,6 @@ export class LinkedinBrowser {
     // A settled close stays here harmlessly: awaiting it again returns at once.
     if (ctx) this.closing = Promise.all([this.closing, this.closeContext(ctx)]).then(() => undefined);
     return this.closing ?? Promise.resolve();
-  }
-
-  /** Kills the Chrome that holds this profile by the verified check (lock, /proc cmdline naming this profile, a browser process); never by pattern. */
-  private async reap(): Promise<void> {
-    if (!this.opts.reapOrphan) return;
-    const pid = chromePidOf(this.dir);
-    if (pid === undefined) return;
-    this.log.warn({ event: 'chrome-reap', pid });
-    try {
-      process.kill(groupOf(pid) === pid ? -pid : pid, 'SIGKILL');
-    } catch {
-      // Gone already.
-    }
-    for (let t = 0; t < KILL_WAIT_MS && running(pid); t += 20) await delay(20);
   }
 
   private async closeContext(ctx: Promise<BrowserContext>): Promise<void> {

@@ -140,9 +140,8 @@ export const scanArgs = (known: Known, probe?: Probe) => ({
   probe,
 });
 
-/** Which pair to probe: the one under its input's name, else the one stamped with its id. `rs`: the react-select box stamped `id` instead.
- * `wall`: neither, but whether the page is a sign-in wall; with `press`, whether that click or Enter would send the form. */
-export type Probe = { name: string | null; id: string; rs?: true; wall?: true; press?: { x: number; y: number } | 'enter' };
+/** The react-select box stamped `id`: the option values it shows, read back after the extension writes to it. */
+export type Probe = { id: string; rs?: true };
 
 /** Runs in the page: self-contained, no closures over module scope. */
 export function scan(
@@ -206,25 +205,9 @@ export function scan(
   /** The box after scrolling `el` into view, and whether it misses the viewport. */
   const place = (el: Element) => {
     // 'instant': a page's CSS scroll-behavior: smooth would leave the box below read before the scroll lands.
-    // The wall look never scrolls: a scroll event closes menus on some pages.
-    if (!a.probe?.wall) el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+    el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
     const b = el.getBoundingClientRect();
-    // Unscrolled, a box is off only past the left or top edge of everything it scrolls in, or, fixed (a closed drawer),
-    // outside the window.
     // ponytail: a box clipped, or right of or below a scroller, reads as shown; an IntersectionObserver would tell.
-    if (a.probe?.wall) {
-      let [x, y] = [b.right, b.bottom];
-      for (let e: Element | null = el; e; e = e.parentElement) {
-        if (getComputedStyle(e).position === 'fixed') {
-          const f = e.getBoundingClientRect();
-          return { b, off: x <= 0 || y <= 0 || f.left >= innerWidth || f.top >= innerHeight };
-        }
-        // The page's own scroll is its root element's (the body's in quirks mode).
-        x += e.parentElement?.scrollLeft ?? 0;
-        y += e.parentElement?.scrollTop ?? 0;
-      }
-      return { b, off: x <= 0 || y <= 0 };
-    }
     const off =
       b.right <= 0 ||
       b.bottom <= 0 ||
@@ -496,23 +479,6 @@ export function scan(
     const box = el ? rsBox(el) : null;
     return { shows: el && box ? rsValues(el, box) : [] } as never;
   }
-  if (a.probe && !a.probe.wall) {
-    const { name, id } = a.probe;
-    let bs: Element[] = [];
-    if (name === null) bs = [...document.querySelectorAll('[data-jh-f]')].filter((e) => e.getAttribute('data-jh-f') === id);
-    else {
-      // The reader's rule scrolls each input into view to place it; the user is reading review, so every box it may have
-      // scrolled goes back where it was within this same task (no frame is painted in between), and the decision stays the reader's.
-      const ins = [...document.querySelectorAll('[data-field-path] input')].filter((e) => e.getAttribute('name') === name);
-      const boxes = [document.scrollingElement, ...ins.flatMap((e) => { const up: Element[] = []; for (let p = e.parentElement; p; p = p.parentElement) up.push(p); return up; })];
-      const at = [...new Set(boxes)].filter((b) => b !== null).map((b) => [b, b.scrollLeft, b.scrollTop] as const);
-      const ps = ins.map(pairIn).filter((p) => p !== null);
-      // Unconditional: on a smooth-scrolling page the scroll has only started, and an instant scroll cancels it.
-      for (const [b, l, t] of at) b.scrollTo({ left: l, top: t, behavior: 'instant' });
-      if (ps.length === 1) bs = ps[0];
-    }
-    return { pressed: bs.map((b) => b.getAttribute('aria-pressed') === 'true') } as never;
-  }
   const units: Unit[] = [];
   const groups = new Map<string | Element, Unit>();
   for (const el of document.querySelectorAll<Input>(
@@ -776,11 +742,11 @@ export function scan(
     const g = fileGroup(el);
     return /r[ée]sum[ée]|(?<![a-z])cv(?![a-z])/i.test(`${el.name} ${el.id} ${(g && labelledBy(g)) || labelOf(el)}`) ? 2 : 1;
   };
-  /** `now`, or the higher rank `on` had before (many sites remove the input after an upload); the wall look writes none. */
+  /** `now`, or the higher rank `on` had before (many sites remove the input after an upload). */
   const keptRank = (on: Element, ...now: number[]) => {
     const p = on as unknown as { __jhRank?: number };
     const rank = Math.max(p.__jhRank ?? 0, ...now);
-    if (rank && !a.probe?.wall) p.__jhRank = rank;
+    if (rank) p.__jhRank = rank;
     return rank;
   };
   /** The highest-ranked of `forms` (the first of a tie); with every form at 0, the fields outside every form that have an email,
@@ -808,7 +774,7 @@ export function scan(
     // Its own buttons, one outside it with `form=` too.
     const own = (el: Element) => el.closest('form') === first || (el as HTMLButtonElement).form === first;
     if (first && (first.__jhStep || [...document.querySelectorAll(BUTTONS)].some((el) => own(el) && step(el)))) {
-      if (!a.probe?.wall) first.__jhStep = true;
+      first.__jhStep = true;
       return first;
     }
     return best as HTMLFormElement | 'page' | null;
@@ -888,9 +854,8 @@ export function scan(
       );
     };
     // Beside an Apply control an application stops passing once its upload input is gone: a remembered rank still passes it.
-    // Not for the wall look, whose answer must not change.
     const hadUpload = (box: Element) =>
-      !a.probe?.wall && '__jhRank' in box && units.some((u) => u.kind !== 'select' && box.contains(u.els[0]));
+      '__jhRank' in box && units.some((u) => u.kind !== 'select' && box.contains(u.els[0]));
     const passing = boxes.filter((b) => looksLikeForm(b) || hadUpload(b));
     const box = withUpload(passing.filter((b): b is HTMLFormElement => b instanceof HTMLFormElement && !dropped(b))) ?? passing[0];
     if (box) {
@@ -926,71 +891,6 @@ export function scan(
           ? 'code'
           : null;
   };
-
-  // Whether the person's click or Enter presses a control that sends the form: what a request's body cannot tell (a one-click
-  // "Submit application" posts no more than analytics does). Where the words cannot tell, it sends (the safe side).
-  const sends = (press: NonNullable<Probe['press']>) => {
-    let hit: Element | null = null;
-    let el: Element | null = null;
-    // Down the open shadow roots: the innermost control wins.
-    for (let root: Document | ShadowRoot = document; ; ) {
-      const e: Element | null = press === 'enter' ? root.activeElement : root.elementFromPoint(press.x, press.y);
-      if (!e || e === hit) break;
-      hit = e;
-      el = e.closest(CONTROLS) ?? el;
-      if (!e.shadowRoot) break;
-      root = e.shadowRoot;
-    }
-    // Enter in a field presses its form's default button; in a textarea or an open suggestion list it sends nothing.
-    if (!el && press === 'enter' && hit instanceof HTMLInputElement && hit.getAttribute('aria-expanded') !== 'true') el = [...(hit.form?.elements ?? [])].find(isSubmit) ?? null;
-    // "Submit application" says it, whatever the element and the form. For what is no control: only a short text of its own,
-    // never a heading, a legend or a box holding one ("Submit your application").
-    const said = el ?? (press === 'enter' ? null : hit);
-    const t = said ? trimmed(said) : '';
-    const HEADING = 'h1, h2, h3, h4, h5, h6, legend, [role=heading]';
-    const prose = !el && said !== null && (t.length > 40 || said.closest(HEADING) !== null || said.querySelector(HEADING) !== null);
-    if (!prose && /^(?:submit|send)\b(?!\s+me\b).{0,20}\bapplication\b/i.test(t) && !/\blater\b/i.test(t)) return true;
-    if (!el) return false;
-    const own = (el as HTMLButtonElement).form ?? el.closest('form'); // a button may name its form from outside it
-    if (own ? dropped(own) : !el.matches(BUTTONS)) return false; // a search or picker; a link outside every form
-    // "Save and finish later", and a cookie box's buttons.
-    if (NOT_APPLY.test(t) || /\blater\b|\bmy choices\b|\bwithout accepting\b/i.test(t)) return false;
-    const asked = units.filter((u) => own && u.form === own);
-    if (own !== scope && /\bapply\b/i.test(t) && asked.length && asked.every((u) => u.kind === 'select')) return false; // a language picker's "Apply"
-    if (/\b(?:submit|send|apply|finish|complete)\b/i.test(t)) return true;
-    // A form with no field is the application's too when the read is page-wide or its button goes forward: a review step's
-    // "Confirm" (the read may have taken a newsletter for the form).
-    const word = FORWARD.test(t) || /\bconfirm\b/i.test(t);
-    if (own !== scope && (asked.length > 0 || (scope !== 'page' && !(own && word)))) return false;
-    // A cookie box or a sign-in provider's button that is its own form (no field, after the line above).
-    if (own && own !== scope && (/\bcookies?\b/i.test(joined(own)) || /^continue with\b/i.test(t))) return false;
-    if (word) {
-      const step = STEP.exec(document.body.innerText);
-      return !/\bnext\b/i.test(t) && !(step && Number(step[1]) < Number(step[2]));
-    }
-    // No word we know: a submit, unless another control of the form goes forward (this one is then "Save draft").
-    return isSubmit(el) && !forwardIn(own ? own.querySelectorAll(CONTROLS) : [...document.querySelectorAll(CONTROLS)].filter(inScope));
-  };
-
-  // A sign-in wall: a wall on a page that is not the application by the cold rule, and that embeds no other form. A field
-  // that asks (no search box, select, checkbox or field of a dropped form) may be a later step's, and a textarea, radio or
-  // file field is never a user name. A button that says submit, send, finish or complete and later application may
-  // send one, unless it begins as a sign-in ("Sign in to submit your application"); beside a CAPTCHA frame, which
-  // stays once solved, so may any button saying submit, send, apply or application. Returns before the stamps: the page is not changed.
-  if (a.probe?.wall) {
-    if (a.probe.press) return { sends: sends(a.probe.press) } as never;
-    const w = wallOf();
-    const asked = units.filter((u) => !isSearch(u) && u.kind !== 'select' && u.kind !== 'checkbox' && !(u.form && dropped(u.form)));
-    const named = (re: RegExp) => [...document.querySelectorAll(BUTTONS)].some((el) => re.test(textOfControl(el)) && usable(el));
-    const signIn =
-      !formSeen &&
-      !embeds() &&
-      !named(/^(?!\W*(?:sign|log)[\s-]*in\b).*\b(?:submit|send|finish|complete)\b.*\bapplication\b/i) &&
-      (w === 'code' ||
-        (w === 'password' && asked.length <= 1 && !asked.some((u) => u.kind === 'textarea' || u.kind === 'radio' || u.kind === 'file')) ||
-        (w === 'captcha' && asked.length === 0 && !named(/\b(?:appl(?:y|ication)|submit|send)\b/i)));
-    return { signIn } as never;
-  }
 
   // Stamps: a stamp is ours only when it is a number this run could have issued; anything else is restamped.
   const ours = (v: string | null) =>

@@ -15,9 +15,6 @@ type View = {
   /** Set when the view opens: its state is 'open' exactly when this is set. */
   open?: { page: Page; cdp: CDPSession };
   checkWarned?: boolean;
-  /** onOpen ran: onEnd is owed. */
-  opened?: boolean;
-  onEndRan?: boolean;
   /** Queued on the lane behind another holder, until the grant. */
   waiting?: boolean;
   end?: End;
@@ -48,29 +45,19 @@ const copyFor = (label: string) => ({
   notOpen: `The ${label} browser is not open.`,
   none: `No ${label} browser view.`,
 });
-const LABEL = { linkedin: 'LinkedIn', greenhouse: 'Greenhouse' };
+const LABEL = { linkedin: 'LinkedIn' };
 
 type Login = { name?: string; liAt?: boolean };
 
 /** One site's login view: where it starts, which hosts it may visit, who it queues behind, and how a login is recognised. */
 export interface ViewSite {
-  name: 'linkedin' | 'greenhouse';
+  name: 'linkedin';
   start: string;
   hosts: string[];
   /** `acquire` must reject when `signal` aborts (as LinkedinLane does), so a view closed while queued is never granted late. */
   guard: { busy: boolean; holderLabels?(): string[]; acquire(label: string, signal: AbortSignal): Promise<Release> };
-  /** `close` kills a frozen Chrome past the dispose bound; a site that borrows a browser (the apply browser) gives none, so it is never closed by the view. */
+  /** `close` kills a frozen Chrome past the dispose bound. */
   browser: { context(): Promise<BrowserContext>; close?(): Promise<void> };
-  /** After the guard grant, before the browser is used. A throw ends the view as an error (and onEnd then runs). */
-  onOpen?(): void;
-  /**
-   * Once per view that ran onOpen, however it ends (login, close, timeout, error); never for a view that ended while
-   * queued or whose grant failed. Runs after the page and guard that existed at the end are freed and BEFORE the guard
-   * grant is released, so nothing can start on the shared browser first; a page that arrives later is freed afterwards. A throw is logged, not raised.
-   */
-  onEnd?(): void;
-  /** One validated input of this type reached the open view. A throw is logged as an input error and the input is dropped. */
-  onInput?(type: ViewInput['type']): void;
   /** The view just logged in (called once, before it ends). */
   onLogin?(login: Login): void;
   checkLogin(page: Page, ctx: BrowserContext): Promise<Login & { ok: boolean }>;
@@ -130,8 +117,6 @@ export class LoginViewer {
         this.bump();
       }
       if (v.end) return await this.dispose(v);
-      v.opened = true;
-      this.site.onOpen?.();
       reason = 'launch-failed';
       const ctx = await this.site.browser.context();
       reason = 'error';
@@ -217,7 +202,6 @@ export class LoginViewer {
     v.lastInputAt = Date.now();
     const { cdp, page } = v.open;
     try {
-      this.site.onInput?.(e.type);
       await dispatchInput(cdp, page, e, () => true);
     } catch (err) {
       this.log.warn({ event: 'view-error', viewId: v.id, reason: 'input', error: errName(err), code: errCode(err) });
@@ -256,17 +240,6 @@ export class LoginViewer {
     await this.dispose(v);
   }
 
-  /** Once per opened view, from dispose and before the guard is released: what onEnd undoes is gone before the next holder starts. */
-  private runOnEnd(v: View): void {
-    if (!v.opened || v.onEndRan) return;
-    v.onEndRan = true;
-    try {
-      this.site.onEnd?.();
-    } catch (e) {
-      this.log.warn({ event: 'view-error', viewId: v.id, reason: 'on-end', error: errName(e), code: errCode(e) });
-    }
-  }
-
   /**
    * Frees what the ended view holds: timers, the screencast, the page, the navigation guard (after the page, so the page
    * never runs unguarded; before the lane, so the next holder's pages load), then the lane (once, stamped if it
@@ -293,7 +266,6 @@ export class LoginViewer {
       this.log.warn({ event: 'view-error', viewId: v.id, reason: 'dispose-timed-out' });
       await this.site.browser.close?.();
     }
-    this.runOnEnd(v);
     const release = v.release;
     v.release = undefined;
     release?.({ stamp: v.navigated });

@@ -72,7 +72,7 @@ describe('quietScan', () => {
         return [];
       },
     });
-    return quietScan(scanArgs({ formKnown: false, written: {}, nextId: 0 }, { name: null, id: '1', rs: true }));
+    return quietScan(scanArgs({ formKnown: false, written: {}, nextId: 0 }, { id: '1', rs: true }));
   };
   const scrolled: At[][] = [];
   const scrollBoth = () => {

@@ -8,7 +8,7 @@ import type { PipelineService } from '../pipeline/pipeline.service';
 import { ProfileService } from '../profile/profile.service';
 import { PHOTO, type LinkedinBrowser } from '../reader/linkedin-browser';
 import { LinkedinLane } from '../reader/linkedin-lane';
-import { allowedHost, cleanName, guardNavigation, LINKEDIN_HOSTS, LinkedinViewer, LoginViewer, type ViewSite } from './linkedin-viewer';
+import { allowedHost, cleanName, guardNavigation, LINKEDIN_HOSTS, LinkedinViewer } from './linkedin-viewer';
 
 const flush = async () => {
   for (let i = 0; i < 50; i++) await Promise.resolve();
@@ -539,6 +539,34 @@ describe('lifecycle (I3)', () => {
     await viewer.close('delete');
     expect(await code(() => viewer.frame(0))).toBe(404);
   });
+
+  it('each instance holds its own view: ending one leaves the other open, and each answers its own frames', async () => {
+    const lane2 = new LinkedinLane();
+    const chrome2 = fakeChrome();
+    const viewer2 = new LinkedinViewer(lane2, chrome2.browser, profile);
+    try {
+      await openView();
+      viewer2.start();
+      await flush();
+      expect(viewer2.state).toBe('open');
+      expect(chrome.gotos).toEqual([{ page: 0, url: 'https://www.linkedin.com/login' }]);
+      expect(chrome2.gotos).toEqual([{ page: 0, url: 'https://www.linkedin.com/login' }]);
+      await viewer2.close('delete');
+      expect([viewer2.state, viewer.state]).toEqual(['none', 'open']);
+      expect(await viewer.frame(0)).toMatchObject({ state: 'open' });
+      expect(await viewer2.frame(0)).toMatchObject({ state: 'closed', reason: 'delete' });
+      expect([lane.busy, lane2.busy]).toEqual([true, false]);
+    } finally {
+      await viewer2.close('shutdown');
+    }
+  });
+
+  it('copy names its own site', async () => {
+    await openView();
+    expect(await code(() => viewer.start())).toBe(409);
+    await viewer.close('delete');
+    await expect(viewer.input({ type: 'text', text: 'x' })).rejects.toThrow('The LinkedIn browser is not open.');
+  });
 });
 
 describe('frames (I12)', () => {
@@ -678,6 +706,15 @@ describe('frames (I12)', () => {
     p.frame('LATE', 9);
     expect(await viewer.frame(0)).toEqual({ seq, state: 'closed', reason: 'delete', viewId: expect.any(String) });
     expect(chrome.sends.at(-1)).toMatchObject({ method: 'Page.screencastFrameAck', params: { sessionId: 9 } });
+  });
+
+  it('frames are served only for the site\'s own hosts', async () => {
+    const p = await openView();
+    p.frame('GOOD', 1);
+    expect(await viewer.frame(0)).toMatchObject({ jpeg: 'GOOD', path: '/login' });
+    p.current = 'https://my.greenhouse.io/users/sign_in';
+    p.frame('OFF-SITE', 2);
+    expect((await viewer.frame(0))?.jpeg).toBe('GOOD');
   });
 });
 
@@ -1173,257 +1210,5 @@ describe('logging (I13)', () => {
     await flush();
     run();
     expect(warns).toEqual([]);
-  });
-});
-
-describe('a second site on the same viewer (I21)', () => {
-  const GH = 'https://my.greenhouse.io/users/sign_in';
-  let apply: ReturnType<typeof fakeChrome>;
-  let held: number;
-  let busy: boolean;
-  let ended: number;
-  let inputs: string[];
-  let loggedIn: boolean;
-  let gh: LoginViewer;
-  const site = (over: Partial<ViewSite> = {}): ViewSite => ({
-    name: 'greenhouse',
-    start: GH,
-    hosts: ['greenhouse.io'],
-    guard: {
-      get busy() {
-        return busy;
-      },
-      acquire: async () => {
-        held++;
-        return () => void held--;
-      },
-    },
-    browser: apply.browser,
-    onEnd: () => void ended++,
-    onInput: (t) => void inputs.push(t),
-    checkLogin: async () => ({ ok: loggedIn, name: loggedIn ? 'Gus' : undefined, liAt: loggedIn }),
-    ...over,
-  });
-  beforeEach(() => {
-    apply = fakeChrome();
-    [held, ended, inputs, busy, loggedIn] = [0, 0, [], false, false];
-    gh = new LoginViewer(site());
-  });
-  afterEach(() => gh.close('shutdown'));
-  const open = async (v: LoginViewer) => {
-    v.start();
-    await flush();
-    expect(v.state).toBe('open');
-  };
-
-  it('each instance holds its own view: ending one leaves the other open, and each answers its own frames', async () => {
-    await open(viewer);
-    await open(gh);
-    expect(apply.gotos).toEqual([{ page: 0, url: GH }]);
-    expect(chrome.gotos).toEqual([{ page: 0, url: 'https://www.linkedin.com/login' }]);
-    await gh.close('delete');
-    expect([gh.state, viewer.state]).toEqual(['none', 'open']);
-    expect(await viewer.frame(0)).toMatchObject({ state: 'open' });
-    expect(await gh.frame(0)).toMatchObject({ state: 'closed', reason: 'delete' });
-    expect(lane.busy).toBe(true);
-  });
-
-  it('frames are served only for the site\'s own hosts', async () => {
-    await open(gh);
-    apply.pages[0].frame('GH-JPEG', 1);
-    expect(await gh.frame(0)).toMatchObject({ jpeg: 'GH-JPEG', path: '/users/sign_in' });
-    apply.pages[0].current = 'https://www.linkedin.com/feed/';
-    apply.pages[0].frame('OFF-SITE', 2);
-    expect((await gh.frame(0))?.jpeg).toBe('GH-JPEG');
-  });
-
-  it('the navigation guard is installed with the site\'s hosts: its own pages stay, others are closed', async () => {
-    await open(gh);
-    const p = apply.pages[0];
-    p.navigate('https://boards.greenhouse.io/x');
-    await flush();
-    expect(p.closed).toBe(false);
-    p.navigate('https://evil.test/');
-    await flush();
-    expect(p.closed).toBe(true);
-  });
-
-  it('copy names its own site', async () => {
-    await open(gh);
-    expect(await code(() => gh.start())).toBe(409);
-    await gh.close('delete');
-    await expect(gh.input({ type: 'text', text: 'x' })).rejects.toThrow('The Greenhouse browser is not open.');
-    await expect(viewer.input({ type: 'text', text: 'x' })).rejects.toThrow('The LinkedIn browser is not open.');
-  });
-
-  it('a Greenhouse view never closes its browser, even when the page close hangs (its browser has no close); the guard is still released', async () => {
-    gh = new LoginViewer(site({ browser: { context: () => apply.browser.context() } }));
-    await open(gh);
-    apply.pageCloseHangs = true;
-    void gh.close('shutdown');
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect([apply.browserCloses, held, ended]).toEqual([0, 0, 1]);
-  });
-
-  it('a browser that can close is closed on the same hang', async () => {
-    gh = new LoginViewer(site());
-    await open(gh);
-    apply.pageCloseHangs = true;
-    void gh.close('shutdown');
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(apply.browserCloses).toBe(1);
-  });
-
-  it('onEnd runs exactly once on each way an opened view ends (close, idle, launch failure), before the grant is released', async () => {
-    const heldAtEnd: number[] = [];
-    gh = new LoginViewer(site({ onEnd: () => void heldAtEnd.push(held) }));
-    await open(gh);
-    await gh.close('delete');
-    await gh.close('delete'); // a second close of an ended view
-    expect(heldAtEnd).toEqual([1]);
-    await open(gh);
-    // A poller keeps the no-poll clock alive, so only the idle timer (10 min without input) can end the view.
-    for (let i = 0; i < 6 && gh.state !== 'none'; i++) {
-      void gh.frame(1e9);
-      await advance(2 * 60_000);
-    }
-    expect(await gh.frame(0)).toMatchObject({ state: 'closed', reason: 'idle' });
-    expect(heldAtEnd).toEqual([1, 1]);
-    apply.launchError = new Error('boom');
-    gh.start();
-    await flush();
-    expect([gh.state, heldAtEnd]).toEqual(['none', [1, 1, 1]]);
-  });
-
-  it('a view that never opened never runs onEnd: closed while queued, or a grant that fails', async () => {
-    let grant!: (r: () => void) => void;
-    let refuse!: (e: Error) => void;
-    const g = (signal: AbortSignal) =>
-      new Promise<() => void>((ok, no) => {
-        grant = ok;
-        refuse = no;
-        signal.addEventListener('abort', () => no(signal.reason));
-      });
-    // closed while queued: the guard honours the abort, nothing is granted late
-    gh = new LoginViewer(site({ guard: { busy: true, acquire: async (_l, signal) => (held++, (await g(signal).finally(() => held--), () => undefined)) } }));
-    gh.start();
-    await flush();
-    expect(held).toBe(1);
-    await gh.close('delete');
-    await flush();
-    expect([gh.state, ended, apply.launches, apply.pages.length]).toEqual(['none', 0, 0, 0]);
-    expect(held).toBe(0);
-    // a non-abort rejection
-    gh = new LoginViewer(site({ guard: { busy: true, acquire: (_l, signal) => g(signal) } }));
-    gh.start();
-    await flush();
-    refuse(new Error('gate down'));
-    await flush();
-    expect([gh.state, ended]).toEqual(['none', 0]);
-    // a grant that arrives after the close is released, not used
-    let late = 0;
-    gh = new LoginViewer(site({ guard: { busy: true, acquire: () => new Promise((ok) => (grant = ok)) } }));
-    gh.start();
-    await flush();
-    await gh.close('delete');
-    grant(() => void late++);
-    await flush();
-    expect([late, ended, apply.launches]).toEqual([1, 0, 0]);
-  });
-
-  it('a throwing onOpen ends the view as an error, and onEnd still runs once', async () => {
-    gh = new LoginViewer(
-      site({
-        onOpen: () => {
-          throw new Error('gate');
-        },
-      }),
-    );
-    gh.start();
-    await flush();
-    expect([gh.state, ended, held]).toEqual(['none', 1, 0]);
-    expect(await gh.frame(0)).toMatchObject({ state: 'closed', reason: 'error' });
-  });
-
-  it('a throwing onInput is logged and the input dropped, not raised', async () => {
-    const warns: string[] = [];
-    vi.spyOn(Logger.prototype, 'warn').mockImplementation((m: unknown) => void warns.push(JSON.stringify(m)));
-    gh = new LoginViewer(
-      site({
-        onInput: () => {
-          throw new Error('gate');
-        },
-      }),
-    );
-    await open(gh);
-    await expect(gh.input({ type: 'text', text: 'x' })).resolves.toBeUndefined();
-    expect(warns.some((w) => w.includes('"reason":"input"'))).toBe(true);
-    expect(gh.state).toBe('open');
-  });
-
-  it('onEnd runs on a no-poll end', async () => {
-    await open(gh);
-    await advance(3 * 60_000 + 1);
-    expect([gh.state, ended]).toEqual(['none', 1]);
-  });
-
-  it('onEnd runs on a login, and onLogin gets the name once', async () => {
-    const names: (string | undefined)[] = [];
-    gh = new LoginViewer(site({ onLogin: (l) => void names.push(l.name) }));
-    await open(gh);
-    loggedIn = true;
-    await advance(2_000);
-    await advance(2_000);
-    expect([gh.state, ended, names]).toEqual(['none', 1, ['Gus']]);
-    expect(await gh.frame(0)).toMatchObject({ state: 'logged-in', name: 'Gus' });
-  });
-
-  it('a throwing onEnd is logged, not raised, and the view is still ended', async () => {
-    const warns: string[] = [];
-    vi.spyOn(Logger.prototype, 'warn').mockImplementation((m: unknown) => void warns.push(JSON.stringify(m)));
-    gh = new LoginViewer(
-      site({
-        onEnd: () => {
-          throw new Error('gate');
-        },
-      }),
-    );
-    await open(gh);
-    await gh.close('delete');
-    expect(gh.state).toBe('none');
-    expect(warns.some((w) => w.includes('on-end'))).toBe(true);
-    expect(warns.map((w) => JSON.parse(w)).find((m) => m?.reason === 'on-end')).toMatchObject({ error: 'Error', code: 'Error' });
-  });
-
-  it('forwards each input type to onInput, only for an input that reached the open view', async () => {
-    await expect(gh.input({ type: 'text', text: 'x' })).rejects.toThrow();
-    expect(inputs).toEqual([]);
-    await open(gh);
-    await gh.input({ type: 'text', text: 'x' });
-    await gh.input({ type: 'wheel', x: 1, y: 2, dx: 0, dy: 120 });
-    expect(inputs).toEqual(['text', 'wheel']);
-  });
-
-  it('a busy guard shows the waiting state until the grant, not a 409', async () => {
-    let grant!: () => void;
-    const g = new Promise<void>((r) => (grant = r));
-    busy = true;
-    gh = new LoginViewer(
-      site({
-        guard: {
-          get busy() {
-            return busy;
-          },
-          acquire: async () => (await g, () => undefined),
-        },
-      }),
-    );
-    gh.start();
-    await flush();
-    expect(await gh.frame(0)).toMatchObject({ state: 'starting', waiting: true });
-    busy = false;
-    grant();
-    await flush();
-    expect(gh.state).toBe('open');
   });
 });

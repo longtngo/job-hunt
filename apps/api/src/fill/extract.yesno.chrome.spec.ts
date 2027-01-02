@@ -1,6 +1,6 @@
 // readPage on Ashby's Yes/No pairs (two aria-pressed buttons beside an input the page hides), on real headless Chrome.
 import { describe, expect, it } from 'vitest';
-import { type Field, type PageRead, pairPressed, readPage } from './extract';
+import { type Field, type PageRead, readPage } from './extract';
 import { cold, on } from './test/forms';
 import type { Page } from 'playwright';
 import { YESNO } from './test/reader-shapes';
@@ -264,76 +264,5 @@ describe('readPage: Ashby Yes/No pairs', () => {
         },
       ),
     60_000,
-  );
-
-  // The review watch checks a pair every action step while the user reads review: the check must never move the page,
-  // even when the page hides the pair's input some way other than display:none (here opacity 0 at 1px).
-  it(
-    'pairPressed leaves the page where the user scrolled it',
-    () =>
-      on(
-        `<form><div style="height:3000px"></div>${ASHBY_LIVE.yesno.replace('<input type="checkbox"', '<input style="opacity:0;width:1px;height:1px" type="checkbox"')}<div style="height:3000px"></div></form>`,
-        async (page) => {
-          const name = /name="([^"]+)"/.exec(ASHBY_LIVE.yesno)?.[1] ?? '';
-          await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
-          const y = await page.evaluate(() => scrollY);
-          expect(y).toBeGreaterThan(3000);
-          expect(await pairPressed(page, { name, id: '' })).toEqual([
-            false,
-            false,
-          ]);
-          expect(await page.evaluate(() => scrollY)).toBe(y);
-        },
-      ),
-    30_000,
-  );
-
-  it(
-    'pairPressed leaves an inner scroll box where the user scrolled it',
-    () =>
-      on(
-        `<form><div id=box style="height:400px;overflow:auto"><div style="height:3000px"></div>${ASHBY_LIVE.yesno.replace('<input type="checkbox"', '<input style="opacity:0;width:1px;height:1px" type="checkbox"')}<div style="height:3000px"></div></div></form>`,
-        async (page) => {
-          const name = /name="([^"]+)"/.exec(ASHBY_LIVE.yesno)?.[1] ?? '';
-          const top = () =>
-            page.evaluate(
-              () => document.getElementById('box')?.scrollTop ?? -1,
-            );
-          await page.evaluate(() =>
-            document.getElementById('box')?.scrollTo(0, 1e6),
-          );
-          const y = await top();
-          expect(y).toBeGreaterThan(3000);
-          expect(await pairPressed(page, { name, id: '' })).toEqual([
-            false,
-            false,
-          ]);
-          expect(await top()).toBe(y);
-        },
-      ),
-    30_000,
-  );
-
-  it(
-    'pairPressed leaves a smooth-scrolling page where the user scrolled it',
-    () =>
-      on(
-        `<style>html { scroll-behavior: smooth }</style><form><div style="height:3000px"></div>${ASHBY_LIVE.yesno.replace('<input type="checkbox"', '<input style="opacity:0;width:1px;height:1px" type="checkbox"')}<div style="height:3000px"></div></form>`,
-        async (page) => {
-          const name = /name="([^"]+)"/.exec(ASHBY_LIVE.yesno)?.[1] ?? '';
-          await page.evaluate(() =>
-            scrollTo({ top: document.body.scrollHeight, behavior: 'instant' }),
-          );
-          const y = await page.evaluate(() => scrollY);
-          expect(y).toBeGreaterThan(3000);
-          expect(await pairPressed(page, { name, id: '' })).toEqual([
-            false,
-            false,
-          ]);
-          await page.waitForTimeout(1500);
-          expect(await page.evaluate(() => scrollY)).toBe(y);
-        },
-      ),
-    30_000,
   );
 });

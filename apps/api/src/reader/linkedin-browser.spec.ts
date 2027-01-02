@@ -198,7 +198,20 @@ describe('LinkedinBrowser context', () => {
     expect(o.userAgent).not.toMatch(/Headless/);
   });
 
-  it('defaults unchanged: chrome-profile, no loopback exclusion, no serviceWorkers, no prepare/onContext needed', async () => {
+  it('the launch options object, exactly, for the browser every read goes through', async () => {
+    const c = fakeChrome();
+    await new LinkedinBrowser({ home: '/h', lane: passLane(), launch: c.launch, userAgent: async () => UA, now: () => 1_000 }).page();
+    expect(c.launches[0].o).toStrictEqual({
+      channel: 'chrome',
+      headless: true,
+      viewport: { width: 1366, height: 900 },
+      userAgent: UA.replace('HeadlessChrome', 'Chrome'),
+      args: ['--disable-blink-features=AutomationControlled'],
+      timeout: 60_000,
+    });
+  });
+
+  it('defaults unchanged: chrome-profile, offline resolves no host name, no serviceWorkers option', async () => {
     const c = fakeChrome();
     await new LinkedinBrowser({ home: '/h', lane: passLane(), launch: c.launch, userAgent: async () => UA, offline: true }).page();
     expect(c.launches[0].dir).toBe(join('/h', 'chrome-profile'));

@@ -1,9 +1,9 @@
 // readPage: which page is the application form (formSeen), its Apply controls, and the required custom controls it cannot
 // read (unread). Real headless Chrome behind port 0; the pages are the reviewers' ATS shapes and fixtures.
 import { describe, expect, it } from 'vitest';
-import { atSignInWall, pressesSend, readPage } from './extract';
+import { readPage } from './extract';
 import { ATS_PAGES } from './test/ats-pages';
-import { cold, form, NE, on, withForms } from './test/forms';
+import { cold, form, on, withForms } from './test/forms';
 
 const T = 30_000;
 const unknown = { formKnown: false, written: {}, nextId: 1 };
@@ -380,12 +380,6 @@ describe('a job-alert form above the application', () => {
       await page.locator('#r').evaluate((e) => e.remove());
       expect((await read(page, unknown))[0]).toEqual(['Name', 'Phone', 'Email']);
     }), T);
-  it('a password step in the form that had the upload is still a sign-in wall', () =>
-    on(APP, async (page) => {
-      await read(page);
-      await page.evaluate((html) => (document.forms[0].innerHTML = html), '<label for=u>Email</label><input id=u><label for=pw>Password</label><input id=pw type=password><button>Sign in</button>');
-      expect(await atSignInWall(page)).toBe(true);
-    }), T);
   it('loose autofill and newsletter fields do not beat a form with an upload', () =>
     both(post(ME + inp('at', 'Attach', 'file')) + inp('au', 'Autofill from resume', 'file') + inp('fi', 'First name') + inp('ne', 'News email', 'email'), ['Name', 'Phone', 'Email', 'Attach'], 'Submit'), T);
   it('a GET search with a resume upload does not beat the first form, read cold', () =>
@@ -405,127 +399,5 @@ describe('a job-alert form above the application', () => {
       expect(await read(page)).toEqual([APPF, 'Submit application']);
       await page.locator('#r').evaluate((e) => e.remove());
       expect(await read(page)).toEqual([['Name', 'Phone', 'Email'], 'Submit application']);
-    }), T);
-  it('the sign-in wall look remembers nothing on the page', () =>
-    on(APP, async (page) => {
-      await atSignInWall(page);
-      expect(await page.evaluate(() => Object.keys(document.forms[0]).filter((k) => k.startsWith('__jh')))).toEqual([]);
-    }), T);
-});
-
-const CAPTCHA = '<iframe src=/recaptcha width=300 height=100></iframe>';
-const PASSWORD = '<label for=pw>Password</label><input id=pw type=password>';
-const CODE = '<label for=otp>Code</label><input id=otp autocomplete=one-time-code>';
-const EMAIL = '<label for=u>Email</label><input id=u>';
-const LOGIN = `<form method=post>${EMAIL}${PASSWORD}<button>Sign in</button></form>`;
-
-describe('atSignInWall', () => {
-  it.each([
-    // No search box, select, checkbox or field of a dropped form asks anything; neither a disabled button nor a link names an application.
-    ['a bot check', `${CAPTCHA}<input type=search aria-label=Jobs><select aria-label=Lang><option>en</option></select><label><input type=checkbox> I am human</label><form method=get><input aria-label=Keywords><button>Go</button></form><a href=#>Apply</a><button disabled>Submit application</button><button>Verify</button>`, true],
-    ['a later step beside a bot check', `${CAPTCHA}<label for=c>City</label><input id=c>`, false],
-    ['a one-click application beside a bot check', `${CAPTCHA}<button>Apply now</button>`, false],
-    ['a last step beside a bot check, with a plain Submit', `${CAPTCHA}<label><input type=checkbox> I agree</label><button>Submit</button>`, false],
-    ['a last step beside a bot check, with a Send button', `${CAPTCHA}<button>Send</button>`, false],
-    ['a last step that asks for a code', `${CODE}<button>✓ Review and send application</button>`, false],
-    ['a login box beside a question', `${LOGIN}<form><textarea aria-label=Why></textarea></form>`, false],
-    ['a login box beside a yes-or-no question', `${LOGIN}<form><label><input type=radio name=visa> Yes</label></form>`, false],
-    ['a login box beside an upload outside any form', `${LOGIN}<input type=file aria-label=Resume>`, false],
-    ['a login box beside an iframe', `${LOGIN}<iframe width=600 height=400></iframe>`, false],
-    ['a login box beside a shadow root', `${LOGIN}<div><template shadowrootmode=open><input><input></template></div>`, false],
-    ['a password left of the page or above it', '<input type=password style=position:absolute;left:-9999px><input type=password style=position:absolute;top:-9999px>', false],
-    ['passwords in closed fixed drawers on every side', `${['right:-400px;top:0', 'bottom:-400px', 'left:-400px;top:0', 'top:-400px'].map((at) => `<div style=position:fixed;width:300px;${at}><input type=password></div>`).join('')}<button>Submit</button>`, false],
-    // The name is scrolled off above its scroller, the email off to the left of its own.
-    ['a new password under fields scrolled away in inner scrollers', '<div style=height:60px;overflow:auto><input aria-label=Name><div style=height:1000px></div></div><div style=width:200px;overflow:auto;white-space:nowrap><input aria-label=Email><span style=display:inline-block;width:2000px></span></div><input type=password><script>for (const d of document.querySelectorAll("div[style*=auto]")) d.scrollTo(9999, 9999)</script>', false],
-    ['a password with two fields beside it', `${EMAIL}<label for=c>City</label><input id=c>${PASSWORD}`, false],
-    ['a code, whatever else is asked', `${EMAIL}<label for=ph>Phone</label><input id=ph>${CODE}<button>Apply</button><button>Sign in to submit your application</button><button>Send code</button>`, true],
-    ['an application that asks for a code', form(NE + CODE), false],
-  ])('%s', (_n, html, wall) => on(html, async (page) => expect(await atSignInWall(page)).toBe(wall)), T);
-
-  it('leaves no trace: no stamp and no scroll event, with fields above and below the viewport', () =>
-    on(`<div style=width:3000px;height:200px></div>${EMAIL}${PASSWORD}<div style=height:3000px></div><input type=search aria-label=Jobs><div style=height:3000px></div>`, async (page) => {
-      const scrolls = () => page.evaluate('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r([window.scrolls, scrollX, scrollY]))))');
-      await page.evaluate("scrollTo(1000, 1000); addEventListener('scroll', () => window.scrolls++, true)");
-      await scrolls(); // the set-up's own scroll event has fired
-      await page.evaluate('window.scrolls = 0');
-      expect(await atSignInWall(page)).toBe(true);
-      expect(await scrolls()).toEqual([0, 1000, 1000]);
-      expect(await page.locator('[data-jh-f], [data-jh-c], [data-jh-doc]').count()).toBe(0);
-    }), T);
-});
-
-describe('pressesSend: what a click or Enter would press', () => {
-  const app = (more = '', button = 'Submit application') => `<form method=post>${NE}${more}<button type=submit>${button}</button></form>`;
-  const own = (inner: string) => `${app()}${inner}`;
-  const NEWS = '<form method=post><label for=nn>Name</label><input id=nn><label for=ne>Email</label><input id=ne type=email><button>Subscribe</button></form>';
-  const LOOSE = '<label for=ln>Full name</label><input id=ln>';
-  it.each([
-    ['Submit application, clicked on a span inside the button', `<form method=post>${NE}<button><span id=t>Submit</span></button></form>`, true],
-    ['a button outside the form that names it', `<form id=app method=post>${NE}</form><button form=app id=t>OK</button>`, true],
-    ['a fieldless review step', '<form method=post><p>Review your application</p><button id=t>Submit</button></form>', true],
-    ['a button in an open shadow root', '<div><template shadowrootmode=open><button id=t>Submit application</button></template></div>', true],
-    ['a submit in a language we have no word for', `<form method=post>${NE}<button id=t>Bewerbung absenden</button></form>`, true],
-    ['Save draft beside Submit', app('<button id=t>Save draft</button>'), false],
-    ['Next', app('<button id=t>Next</button>'), false],
-    ['Continue on step 1 of 2', `<p>Step 1 of 2</p><form method=post>${NE}<button id=t>Continue</button></form>`, false],
-    ['Continue with no step', `<form method=post>${NE}<button id=t>Continue</button></form>`, true],
-    ['an upload button of the form', `<form method=post>${NE}<button type=button id=t>Attach</button></form>`, false],
-    ['Details outside the form', own('<button id=t>Details</button>'), false],
-    ['a GET search button', own('<form method=get><input aria-label=Keywords><button id=t>Submit search</button></form>'), false],
-    ['a cookie box that is its own form', own('<form method=post><button id=t>Accept all</button></form>'), false],
-    ['Apply with LinkedIn', app('<button type=button id=t>Apply with LinkedIn</button>'), false],
-    ['a nav link that says Apply', own('<nav><a id=t href=#>Apply</a></nav>'), false],
-    ['a fieldless review step that says Confirm', '<form method=post><p>Review your application</p><button id=t>Confirm</button></form>', true],
-    ['a language picker that says Apply', own('<form method=post><select aria-label=Language><option>English</option></select><button id=t>Apply</button></form>'), false],
-    ['Save and finish later', app('<button id=t>Save and finish later</button>'), false],
-    ['a select-only last step beside another form', `${NEWS}<form method=post><label for=g>Gender</label><select id=g><option>x</option></select><button id=t>Finish application</button></form>`, true],
-    ['Confirm on a review step beside a newsletter', `${NEWS}<form method=post><p>Review</p><button type=button id=t>Confirm</button></form>`, true],
-    ['a div that says Submit application', own('<div id=t>Submit application</div>'), true],
-    ['a heading Submit your application', own('<h2 id=t>Submit your application</h2>'), false],
-    ['the background of a form under that heading', '<form method=post id=t style=height:300px><h2>Submit your application</h2><input aria-label=Name></form>', false],
-    ['a sentence that starts with those words', own('<p id=t>Submit your application before Friday to be considered</p>'), false],
-    ['a cookie box, Confirm My Choices, on a page with loose fields', `${LOOSE}<button id=t>Confirm My Choices</button>`, false],
-    ['a cookie box, Continue without accepting, on a page with loose fields', `${LOOSE}<button id=t>Continue without accepting</button>`, false],
-    ['a div role=button that says Submit, outside the form', own('<div role=button id=t>Submit</div>'), true],
-    ['a long link that starts with Submit your application', own('<a id=t href=#>Submit your application for the Engineer role</a>'), true],
-    ['a div that says Sign in to submit your application', own('<div id=t>Sign in to submit your application</div>'), false],
-    ['Submit application later', app('<button id=t>Submit application later</button>'), false],
-    ['Apply on a last step that asks one select', '<form method=post><label for=g>Gender</label><select id=g><option>x</option></select><button id=t>Apply</button></form>', true],
-    ['Apply now on a review step beside a newsletter', `${NEWS}<form method=post><p>Review</p><button id=t>Apply now</button></form>`, true],
-    ['Continue of another form that asks something', own('<form method=post><label for=p>Promo code</label><input id=p><button id=t>Continue</button></form>'), false],
-    ['Continue beside loose fields', `${LOOSE}<button type=button id=t>Continue</button>`, true],
-    ['Save draft beside Next in a box with no field, on a page with loose fields', `${LOOSE}<form method=post><button id=t>Save draft</button><button>Next</button></form>`, false],
-    ['a foreign submit on a later step with one question', '<form method=post><label for=c>City</label><input id=c><button id=t>Absenden</button></form>', true],
-    ['a cookie box that is its own form, Accept and continue', own('<form method=post><p>We use cookies.</p><button id=t>Accept and continue</button></form>'), false],
-    ['Continue with Google in its own form', own('<form method=post><button id=t>Continue with Google</button></form>'), false],
-    ['Continue on the step the read took, its text naming cookies', '<form method=post><p>See our cookie policy.</p><button id=t>Continue</button></form>', true],
-    ['the text of a tick box, Send me application updates', own('<label><input type=checkbox><span id=t>Send me application updates</span></label>'), false],
-  ])('a click: %s', (_n, html, sends) => on(html, async (page) => {
-    const b = (await page.locator('#t').boundingBox())!;
-    expect(await pressesSend(page, { x: b.x + b.width / 2, y: b.y + b.height / 2 })).toBe(sends);
-  }), T);
-
-  it.each([
-    ['in an input', app(), true],
-    ['in a textarea', app('<textarea id=t></textarea>'), false],
-    ['in an input with an open suggestion list', app('<input id=t role=combobox aria-expanded=true>'), false],
-    ['in a form whose first submit is Save draft', app('<button>Save draft</button>'), false],
-  ])('Enter %s', (_n, html, sends) => on(html, async (page) => {
-    await page.locator((await page.locator('#t').count()) ? '#t' : '#fn').focus();
-    expect(await pressesSend(page, 'enter')).toBe(sends);
-  }), T);
-
-  it('leaves no trace: no stamp and no scroll event, with fields above and below the viewport', () =>
-    on(`<form method=post>${NE}<div style=height:3000px></div><button id=t>Bewerbung absenden</button><div style=height:3000px></div><label for=c>City</label><input id=c></form>`, async (page) => {
-      const scrolls = () => page.evaluate('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r([window.scrolls, scrollY]))))');
-      await page.locator('#t').scrollIntoViewIfNeeded();
-      const b = (await page.locator('#t').boundingBox())!;
-      const at = await page.evaluate('scrollY');
-      await page.evaluate("addEventListener('scroll', () => window.scrolls++, true)");
-      await scrolls(); // the set-up's own scroll event has fired
-      await page.evaluate('window.scrolls = 0');
-      expect(await pressesSend(page, { x: b.x + b.width / 2, y: b.y + b.height / 2 })).toBe(true);
-      expect(await scrolls()).toEqual([0, at]);
-      expect(await page.locator('[data-jh-f], [data-jh-c], [data-jh-doc]').count()).toBe(0);
     }), T);
 });

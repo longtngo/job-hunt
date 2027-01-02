@@ -1,35 +1,13 @@
 // The AI step after the rules (backlog 28): the main applyMap call (plain fields, the saved answers it may be told) and its
-// checks (`mapMain`, used by Apply for me and Fill the form), and one voluntary call per field, with only its own detail
-// (`mapVol`, both too). `mapLeftover` is Apply for me's and the matching probe's.
-import { type ApplyDetails, ApplyMapOutput, prompts, type SavedAnswer } from '@jh/shared';
-import type { Models } from '../ai/models';
-import { runTask } from '../ai/tasks';
-import { leaks, mayTell } from './policy';
+// checks (`mapMain`), and one voluntary call per field, with only its own detail (`mapVol`). Fill the form runs both.
+import { type ApplyDetails, type SavedAnswer } from '@jh/shared';
+import { leaks } from './policy';
 import type { Field } from './extract';
 import { clean } from '@jh/shared/private-answers';
 import { seriousTopics } from './held';
-import { applyAi, classOf, entry, type FillPlan, listed, mapInputs, type MapIn, type MapOut, type ResolveCtx, type VolIn } from './resolve';
+import { applyAi, type FillPlan, listed, type MapIn, type MapOut, type VolIn } from './resolve';
 
-const count = (fields: Field[]): Record<string, number> => {
-  const c: Record<string, number> = {};
-  for (const f of fields) {
-    const k = classOf(f).split(':')[0];
-    c[k] = (c[k] ?? 0) + 1;
-  }
-  return c;
-};
-
-export type MapLog = (event: Record<string, unknown>) => void;
-/** One event per call that had fields: class counts (a voluntary call: only how many), the form's `held` fields and, for a failed call, the error's name; never a label, value, detail, saved text or message. */
-function logCall(log: MapLog | undefined, call: 'main' | 'voluntary', fields: Field[], out: MapOut | null, error: string | null, plans: FillPlan[], held?: number): void {
-  if (!log || !fields.length) return;
-  const kept = new Set(plans.filter((p) => p.source === 'guess').map((p) => p.fieldId));
-  // A voluntary call's fields are never split by class: the class would tell what was asked.
-  const tally = (fs: Field[]): Record<string, number> => (call === 'main' ? count(fs) : fs.length ? { voluntary: fs.length } : {});
-  log({ event: 'applyMap', call, ok: out !== null, ...(error ? { error } : {}), sent: tally(fields), kept: tally(fields.filter((f) => kept.has(f.id))), rejected: tally(fields.filter((f) => !kept.has(f.id))), flagged: plans.filter((p) => p.aimed || p.ask?.aim).length, ...(held ? { held } : {}) });
-}
-
-type Mapped = { out: MapOut | null; error: string | null };
+export type Mapped = { out: MapOut | null; error: string | null };
 /** Voluntary calls running at once: each is its own model process. */
 const AT_ONCE = 4;
 
@@ -95,29 +73,4 @@ export async function mapMain(input: { main: MapIn; mainFields: Field[]; sent: S
   const r = input.mainFields.length ? await o.call(input.main) : { out: null, error: null };
   const plans = applyAi(input.mainFields, r.out).map((p, i) => checked(input.mainFields[i], r.out?.fields.find((a) => a.id === p.fieldId), p, { sent: input.sent, saved: o.saved, resume: o.resume, details: o.details }));
   return { ...r, plans };
-}
-
-export async function mapLeftover(
-  page: Field[],
-  ctx: ResolveCtx,
-  o: { models: Models; job: { company: string; title: string }; resume: string | null; signal: AbortSignal; log?: MapLog; /** How many of the form's fields the rules held, for the log. */ held?: number },
-): Promise<FillPlan[]> {
-  const leftover = page.map(entry);
-  const i = mapInputs(leftover, ctx.details, ctx.saved.filter(mayTell));
-  const call = (input: MapIn, resume: string | null): Promise<Mapped> =>
-    runTask(o.models, 'applyMap', prompts.applyMap({ ...input, job: o.job, resume }), ApplyMapOutput, o.signal).then(
-      (r) => ({ out: r.output, error: null }),
-      (e: unknown) => ({ out: null, error: e instanceof Error ? e.name : 'unknown' }),
-    );
-  const [{ out: main, error: mainErr, plans: mainPlans }, vol] = await Promise.all([mapMain(i, { call: (input) => call(input, o.resume), resume: o.resume, details: ctx.details, saved: ctx.saved }), mapVol(i.vol, (input) => call(input, null), o.signal)]);
-  o.signal.throwIfAborted();
-  // Each call's output fills only the fields that call was sent (I4).
-  logCall(o.log, 'main', i.mainFields, main, mainErr, mainPlans, o.held);
-  for (const r of vol) logCall(o.log, 'voluntary', [r.field], r.out, r.error, [r.plan]);
-  const byId = new Map([...mainPlans, ...vol.map((r) => r.plan)].map((p) => [p.fieldId, p]));
-  return leftover.map((f, n) => {
-    const p = byId.get(f.id) ?? applyAi([f], null)[0];
-    // The page's own label and section on the question: the runner keys on the one and compares the other.
-    return p.ask ? { ...p, ask: { ...p.ask, label: page[n].label, context: p.ask.context === f.section ? page[n].section : p.ask.context } } : p;
-  });
 }

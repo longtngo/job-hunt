@@ -529,7 +529,7 @@ export function readBack(t: Target): string {
   }
   if (kind !== 'combobox') return '';
   if (t.field.chosen === undefined) return el.value;
-  const probe = { name: null, id: el.getAttribute('data-jh-f') ?? '', rs: true as const };
+  const probe = { id: el.getAttribute('data-jh-f') ?? '', rs: true as const };
   return (scan(scanArgs({ formKnown: false, written: {}, nextId }, probe)) as unknown as { shows: string[] }).shows.join(', ');
 }
 

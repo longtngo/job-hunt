@@ -5,7 +5,7 @@ import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
-import { mapLeftover } from './ai-map';
+import { mapLeftover } from './ai-map.test-helpers';
 import { classOf, type FillPlan, resolveRules, selfIdTopic } from './resolve';
 import { BASE, row, ROWS } from './self-id.fixture';
 import { savedKey } from './saved-answers';
