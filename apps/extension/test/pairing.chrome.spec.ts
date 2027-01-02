@@ -16,6 +16,8 @@ describe('desktop pairing in the worker (real Chrome)', () => {
   beforeAll(async () => {
     h = await launchWithExtension();
     port = Number(new URL(h.api.origin).port);
+    // The rules fetch of the install may still be out, unpaired, and a refresh asked for meanwhile is that same fetch: it ends first.
+    await h.worker.evaluate(() => (globalThis as unknown as { jhRefreshRules: () => Promise<unknown> }).jhRefreshRules());
   });
   afterAll(async () => { await h.close(); });
   const pair = async (apiKey: string | null) => {
