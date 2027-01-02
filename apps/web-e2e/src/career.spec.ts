@@ -9,12 +9,12 @@ test.describe.configure({ mode: 'serial' });
 const H = { 'x-job-hunt': '1' };
 const WAIT = { timeout: 30_000 };
 const RESUME = [
-  'Engineer at Acme, Jan 2020 - Present', '- Built the billing service', 'Skills: TypeScript', 'Developer at Initech, Mar 2017 - Dec 2019', '- Ran the nightly reports',
+  'Engineer at Acme, Jan 2020 - Present', '- Built the invoice service', 'Skills: TypeScript', 'Developer at Initech, Mar 2017 - Dec 2019', '- Ran the nightly reports',
   'Certification: Cloud Basics, Acme Cloud, 2024', 'Education: BSc, State University, 2016', 'I build web services.',
 ].join('\n');
 // The same two employers, another start month at one, and one job more.
 const LINKEDIN = [
-  'Experience', 'Senior Engineer at Acme, Jan 2020 - Present', '- Built the billing service', 'Developer at Initech, Jan 2017 - Dec 2019', '- Ran the nightly reports',
+  'Experience', 'Senior Engineer at Acme, Jan 2020 - Present', '- Built the invoice service', 'Developer at Initech, Jan 2017 - Dec 2019', '- Ran the nightly reports',
   'Analyst at Umbrella, Jan 2015 - Feb 2017', '- Wrote the monthly forecast',
 ].join('\n');
 // No spec leaves a resume behind (the API does not give the text back), so it goes back to none.

@@ -20,11 +20,19 @@ const state = async (request: APIRequestContext) => ((await (await request.get('
 const texts = async (request: APIRequestContext, resumeText: string, linkedinText: string | null) =>
   expect((await request.put('/api/profile', { headers: H, data: { resumeText, linkedinText } })).ok()).toBe(true);
 
+/** A line that career.spec left in the record would be the one the fake leaves out; whether it ran before differs by part. No later file has its words. */
+const onlyOurLines = async (request: APIRequestContext) => {
+  const { career } = (await (await request.get('/api/career')).json()) as { career: { jobs: { lines: { id: string; text: string }[] }[] } | null };
+  for (const l of career?.jobs.flatMap((j) => j.lines) ?? [])
+    if (!RESUME.includes(l.text)) expect((await request.post('/api/career/edit', { headers: H, data: { op: 'remove', id: l.id } })).ok()).toBe(true);
+};
+
 test.beforeAll(async ({ request }) => {
   const { text } = (await (await request.get('/api/profile/linkedin-text')).json()) as { text: string | null };
   const { linkedin } = (await (await request.get('/api/integrations')).json()) as { linkedin: { added: boolean } };
   before = { linkedinText: text, added: linkedin.added };
   await on(request, false);
+  await onlyOurLines(request);
   await texts(request, RESUME, null);
   const made = await request.post('/api/jobs/manual', { headers: H, data: { company: COMPANY, title: 'Ledger Engineer', description: 'Build the ledger.\nNeeds: PostgreSQL=Postgres, Terraform' } });
   expect(made.ok()).toBe(true);
