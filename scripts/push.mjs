@@ -26,8 +26,9 @@ class Refused extends Error {}
 const NAMED = new Set(['Microsoft', // the vendor in the names of certifications
   'BambooHR']); // a site whose forms the extension fills
 
-/** What half of all posts and forms say in the same words, so it tells nothing of any of them. Add one only when it is in posts of several employers. */
-const PLAIN = ['be authorized to work in the us without', 'be authorized to work in the u s without', 'authorized to work in the us for any employer', 'authorized to work in the u s for any employer'].map((t) => ` ${t} `);
+/** What half of all posts and forms say in the same words, so it tells nothing of any of them. Add one only when several employers write it, or any interviewer would ask it. */
+const PLAIN = ['be authorized to work in the us without', 'be authorized to work in the u s without', 'authorized to work in the us for any employer', 'authorized to work in the u s for any employer',
+  'why are you interested in this role'].map((t) => ` ${t} `);
 
 /** What looks private by its form alone. `ok`: made up or public by design, each with its reason. */
 const FORMS = [
