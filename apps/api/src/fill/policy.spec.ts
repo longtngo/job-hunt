@@ -401,7 +401,7 @@ describe('one more batch of plain wordings', () => {
   const more: [LeftWhy, string[]][] = [
     ['voluntary', ['Do you have a health condition?', 'Do you have a long-term illness?', 'Are you trans?', 'Do you identify as queer?', 'Are you a person of color?', 'Person of colour', 'Political party', 'What is your political affiliation?', 'Are you a member of any political party?', 'Trade union membership', 'Are you a member of a labor union?']],
     ['secret', ["Mother's family name", 'Memorable word', 'Name of your first pet', '6-digit code', 'Enter the four digit passcode', 'Recovery code', 'What is your recovery code?']],
-    ['consent', ['Is the information above true and complete?', 'The answers provided in this application are true and accurate', 'Keep my data for 2 years', 'Keep your CV for 12 months']],
+    ['consent', ['Is the information above true and complete?', 'The answers provided in this application are true and accurate', 'Keep my data for 2 years', 'Keep your CV for 12 months', 'Keep my résumé for 2 years', 'Keep your résumé for 12 months', 'Keep my resume']],
     ['pay', ['What did you make last year?', 'What did you earn in your last role?', 'How much do you want?', 'How much do you want per hour?']],
   ];
   const all = more.flatMap(([why, labels]) => labels.map((l) => [l, why] as const));

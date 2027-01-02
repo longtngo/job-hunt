@@ -2,7 +2,7 @@
 // the worker are all behind `io`. No value of the user goes into a report.
 import type { FileRef, FillField, FillItem, FillReply, LeftWhy } from '@jh/shared';
 import type { Field, Gap } from '@jh/shared/form-scan';
-import { neverSaved } from '@jh/shared/private-answers';
+import { namesResume, neverSaved } from '@jh/shared/private-answers';
 import type { NotedAnswer } from '../messages';
 import type { AskResult } from './api';
 import { canReturn, opens } from './choice';
@@ -1258,7 +1258,7 @@ export function createEngine(io: EngineIo) {
             out.file = { name: value, ...(!theirs && { ours: true as const }) };
             continue;
           }
-          if (value && other === undefined && /resume|\bcv\b|curriculum/i.test(`${f.label} ${f.name} ${f.attrs}`)) {
+          if (value && other === undefined && namesResume(`${f.label} ${f.name} ${f.attrs}`)) {
             other = value;
             continue;
           }

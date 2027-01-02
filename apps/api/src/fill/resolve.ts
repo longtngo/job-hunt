@@ -9,7 +9,7 @@
 // only, and whatever it does not know is asked (required) or skipped. A field aimed at an AI (a trap, or a question about
 // your AI use) is checked before all of that and never answered by the app: asked, or (an optional trap) left alone.
 import { ApplyDetails, type ApplyMapOutput, asksAiUse, countryOption, dialOption, type FieldSource, isUsPlace, localDay, placeOption, type prompts, type Question, type SavedAnswer, trapIn } from '@jh/shared';
-import { clean, GENDER, genderList, isVoluntary, MARKS, orientList, pronounList, RACE, RACE_ASKED, raceList, raceTerms, type Topic, VOLUNTARY } from '@jh/shared/private-answers';
+import { clean, GENDER, genderList, isVoluntary, MARKS, namesResume, orientList, pronounList, RACE, RACE_ASKED, raceList, raceTerms, type Topic, VOLUNTARY } from '@jh/shared/private-answers';
 import type { z } from 'zod';
 import { type Field, isSecret, REQUIRED_MARK } from './extract';
 import { gate, isCut, isPay, loneBox, seriousTopics } from './held';
@@ -65,16 +65,15 @@ export const CANDIDATE = ['fullName', 'email', 'phone', 'city', 'linkedin', 'web
 const ownTexts = (f: Pick<Field, 'label' | 'attrs'>): string => `${f.label}\n${f.attrs}`;
 /** The same, plus the option texts of a field answered from its options (`listed`): a question whose options name a voluntary topic is voluntary whatever it is titled. */
 const texts = (f: Field): string => (listed(f) ? `${ownTexts(f)}\n${f.options.join('\n')}` : ownTexts(f));
-const RESUME = /resume|\bcv\b|curriculum/i;
 /** Another document, whatever the section says. */
 const OTHER_DOC = /cover|portfolio|transcript|sample|certificate|reference|photo|\bid\b/i;
 /** A file field for the resume: its own label says resume, CV or curriculum; else its section or nearby text does and its label names no other document. */
-const isResume = (f: Field): boolean => RESUME.test(f.label) || (RESUME.test(`${f.section} ${f.attrs}`) && !OTHER_DOC.test(`${f.label} ${f.section} ${f.attrs}`));
+const isResume = (f: Field): boolean => namesResume(f.label) || (namesResume(`${f.section} ${f.attrs}`) && !OTHER_DOC.test(`${f.label} ${f.section} ${f.attrs}`));
 /** The one file field of the page that gets the resume: the first whose label names it and asks nothing about AI, then one asking about AI
  * that is not another document, then the first whose label names it, else the first that can take it. */
 export const resumeSlot = (fields: Field[], resumeName: string | null): string | undefined => {
   const slots = resumeName ? fields.filter((f) => f.kind === 'file' && !f.userValue && isResume(f) && aimOf(f) !== 'trap') : [];
-  const named = (f: Field) => RESUME.test(f.label);
+  const named = (f: Field) => namesResume(f.label);
   const best = slots.find((f) => named(f) && !aimOf(f)) ?? slots.find((f) => aimOf(f) && !OTHER_DOC.test(f.label));
   return (best ?? slots.find(named) ?? slots[0])?.id;
 };

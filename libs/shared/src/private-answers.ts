@@ -31,6 +31,9 @@ export const idWords = (s: string) => s.replace(/([a-z0-9])([A-Z])|([A-Z])([A-Z]
 // Each text (label, section, attrs, option) is one line, so ^ and $ are the start and end of one of them.
 export const words = (...alternatives: string[]): RegExp => new RegExp(alternatives.join('|'), 'im');
 
+/** Whether a field's words name the resume, however it is spelled: "Resume", "Résumé" (the accents composed or not), "CV", "Currículum" (backlog 302). */
+export const namesResume = (text: string): boolean => /resume|\bcv\b|curriculum/i.test(text.normalize('NFD').replace(/\p{M}/gu, ''));
+
 /** Secrets isSecret does not name: "social" alone, and plural or "#" passport and licence numbers. */
 const SECRET = words(
   String.raw`\b(?:your|of) social(?: security)?(?=\s*(?:$|[?.:*(#]|numbers?\b|no\b))`,

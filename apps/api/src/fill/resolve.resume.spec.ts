@@ -17,6 +17,11 @@ describe('the resume goes to one slot, the best-labelled', () => {
     const [plan] = resolveRules([f('Resume')], ctx({ resumeName: 'AD-Resume.pdf' })).plans;
     expect(plan).toMatchObject({ action: 'upload', value: 'AD-Resume.pdf', source: 'resume-file' });
   });
+  it.each(['Résumé*', 'Re\u0301sume\u0301*', 'Resumé', 'RÉSUMÉ', 'CV / Résumé', 'Upload your résumé', 'Currículum vitae'])('however the word is written: %j (backlog 302)', (label) => {
+    expect(uploads([f('Photo'), f(label)])).toEqual([false, true]);
+    expect(uploads([f('Attach', { section: label })])).toEqual([true]);
+    expect(uploads([f('Cover letter', { section: label })])).toEqual([false]);
+  });
   const docs = { section: 'Resume & Documents' };
   it('under "Resume & Documents" only the Resume slot gets the file', () => {
     const fields = [f('Resume *', { ...docs, required: true }), f('Transcript', docs), f('Writing sample', docs), f('Attach', docs), f('Certificate of study', docs), f('References', docs)];

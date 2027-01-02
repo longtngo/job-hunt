@@ -52,7 +52,7 @@ const CONSENT = words(
   String.raw`\b(?:class|collective)(?: (?:and|&) collective)? actions? waiver\b|\bwaiver of (?:class|collective)(?: (?:and|&) collective)? actions?\b`,
   String.raw`\b(?:giv(?:e|es|ing) up|for(?:e)?go(?:es|ing)?|relinquish(?:es|ing)?)\b.{0,40}\b(?:(?:my|your|any) (?:legal )?rights?|rights? to|jury trial|trial by jury)\b`,
   String.raw`\b(?:information|answers|details)(?: (?:above|provided|given|entered|in this application))*(?: (?:is|are))?(?: all)? true (?:and|&) (?:complete|accurate|correct)\b`,
-  String.raw`\b(?:keep|retain|store|hold) my (?:personal )?(?:data|details|information|cv|resume|application)\b|^(?:keep|retain|store|hold) your (?:personal )?(?:data|details|information|cv|resume) for \d+ (?:months?|years?)\b`,
+  String.raw`\b(?:keep|retain|store|hold) my (?:personal )?(?:data|details|information|cv|r[eé]sum[eé]|application)(?!\w)|^(?:keep|retain|store|hold) your (?:personal )?(?:data|details|information|cv|r[eé]sum[eé]) for \d+ (?:months?|years?)\b`,
   String.raw`^consent\b(?! management (?:platforms?|software|tools?|systems?)\b)|^gdpr\b|\bconsent(?=\s*(?:$|[?.*:(,]))|\bopt[- ]?in(?=\s*$)|\b(?:give|provide|grant)s? (?:\w+ ){1,3}(?:consent|permission) to\b|\b(?:subscribe to|sign up for)\b.{0,40}\b(?:newsletter|alerts|e-?mails|updates)\b|\backnowledge?ment(?=\s*(?:$|[*:?(.]))`,
 );
 /** Questions only the user answers (coordinator ruling): criminal record, background check, drug test, citizenship, and being 18 or older. */

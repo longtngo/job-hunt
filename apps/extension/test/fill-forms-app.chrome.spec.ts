@@ -1,6 +1,6 @@
 // A whole form when the person, the app or the job is not in the simple state (real Chrome, the real API). See fill-forms.ts.
 import { describe, expect, it } from 'vitest';
-import { ASHBY, LEVER, GH_EMBED, GH_NEW, wait, api, load, press, when, named, entry, ours, click, sent, ASHBY_FORM, LEVER_FORM, GH_FORM, holds, essays, holdPolls, until, withoutEssays, setup } from './fill-forms';
+import { pages, said, fileIn, EMAIL, PDF, ASHBY, LEVER, GH_EMBED, GH_NEW, wait, api, load, press, when, named, entry, ours, click, sent, ASHBY_FORM, LEVER_FORM, GH_FORM, holds, essays, holdPolls, until, withoutEssays, setup } from './fill-forms';
 
 describe('whole application forms against the real API (real Chrome)', () => {
   setup();
@@ -14,6 +14,30 @@ describe('whole application forms against the real API (real Chrome)', () => {
     await click(o, { k: 'next' });
     await click(o, { label: /^Looks right: / }, true);
     await when(o, (s) => s.counts.check === done.counts.check - 1, 10_000);
+  }, 60_000);
+
+  // A drop box named "Résumé", whose site reads the file and fills the form by itself (Rippling, backlog 302).
+  it('a drop box named with accents gets the resume, and the site that then fills fields from it breaks nothing', async () => {
+    const was = pages[LEVER];
+    pages[LEVER] = `<!doctype html><title>Acme</title><form id="application-form">
+      <div><label for="n">Full name*</label><input id="n" name="name" required></div>
+      <div><label for="e">Email*</label><input id="e" type="email" name="email" required></div>
+      <div><label for="c">Current company</label><input id="c" name="company"></div>
+      <div><label for="r">R\u00e9sum\u00e9*</label><p>The r\u00e9sum\u00e9 will be parsed to fill in the application details</p>
+        <div role="button" tabindex="0" style="position:relative;padding:20px;border:1px dashed">Drop or select (.doc / .docx / .pdf)<input id="r" type="file" required accept=".doc,.docx,.pdf" style="position:absolute;inset:0;opacity:0"></div></div>
+      <button>Submit</button></form><script>window.__sent=[];document.forms[0].onsubmit=(e)=>{e.preventDefault();__sent.push(1)};
+      r.onchange=()=>setTimeout(()=>{for(const [el,v] of [[n,'N. OKAFOR'],[c,'Parsed Inc']]){el.value=v;el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));}},300);</script>`;
+    const o = await load(LEVER);
+    pages[LEVER] = was;
+    await press(o);
+    const done = await named(o, 'done');
+    await wait(1_000);
+    expect(entry(done, 'Résumé')).toMatchObject({ state: 'yours', required: true });
+    expect(await fileIn(o)).toMatchObject({ bytes: Array.from(PDF) });
+    // What the site took from the file stands beside ours, and the run is still a finished one.
+    expect(await o.frame.evaluate(() => ['n', 'e', 'c'].map((i) => (document.getElementById(i) as HTMLInputElement).value))).toEqual(['N. OKAFOR', EMAIL, 'Parsed Inc']);
+    expect((await said(o)).at(-1)!.name).toBe('done');
+    expect(await sent(o)).toEqual([]);
   }, 60_000);
 
   it('two tabs at once: each gets its own job and its own values', async () => {

@@ -2808,8 +2808,8 @@ describe('what the form held when it was sent (backlog 287)', () => {
     expect(await withFile((w) => w.set('cv', 'mine.pdf'))).toEqual({ name: 'mine.pdf' });
     expect(await withFile((w) => w.set('cv', ''))).toBeUndefined();
   });
-  it('a resume the person attached where we wrote none is named as not ours', async () => {
-    const w = world(q('a'), q('cv', { kind: 'file', label: 'Resume', value: 'own.pdf' }));
+  it.each(['Resume', 'Résumé*'])('a resume the person attached where we wrote none is named as not ours: %s', async (label) => {
+    const w = world(q('a'), q('cv', { kind: 'file', label, value: 'own.pdf' }));
     w.answer = (fs, n) => reply(`r${n}`, ...fs.map((f) => (f.id === 'cv' ? leftItem('cv', 'needs-resume') : fill(f.id))));
     await w.start();
     await w.run();
