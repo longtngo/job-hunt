@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { countryOption, dialOption, placeOption } from './place';
+import { countryOption, dialOption, placeOption, stateOf, stateOption } from './place';
 
 // The lists as measured on Ashby.
 const HOUSTON = [
@@ -93,5 +93,66 @@ describe('dialOption', () => {
     expect(dialOption([...DIAL, 'Other'], 'Austin, TX', '')).toBeNull();
     expect(dialOption([...DIAL, 'USA +1'], 'Austin, TX', '')).toBeNull();
     expect(dialOption([], 'Austin, TX', '')).toBeNull();
+  });
+});
+
+// Backlog 305: the state of the profile's city, for a question that asks which state one lives or works from.
+describe('stateOf', () => {
+  it('the state of a US city, written by its code or its name', () => {
+    expect(stateOf('Austin, TX')).toBe('Texas');
+    expect(stateOf('Austin, Texas')).toBe('Texas');
+    expect(stateOf('Austin, TX, United States')).toBe('Texas');
+    expect(stateOf('Austin, Texas, U.S.')).toBe('Texas');
+    expect(stateOf('Brooklyn, New York')).toBe('New York');
+    expect(stateOf('Washington, DC')).toBe('District of Columbia');
+    expect(stateOf('Washington, D.C.')).toBe('District of Columbia');
+  });
+
+  it('nothing for a city that is not in the US, or with no state to read', () => {
+    expect(stateOf('London')).toBeNull();
+    expect(stateOf('Austin')).toBeNull();
+    expect(stateOf('')).toBeNull();
+    expect(stateOf('Toronto, ON')).toBeNull();
+    expect(stateOf('Toronto, ON, Canada')).toBeNull();
+    expect(stateOf('Vancouver, BC')).toBeNull();
+    expect(stateOf('Austin, TX, Canada')).toBeNull();
+    expect(stateOf('Conakry, Conakry, Guinea')).toBeNull();
+  });
+
+  it('a region that is also a foreign one reads as the US state, the reading place.ts already makes', () => {
+    // The ponytail named in this file's own comment on `placeOption`: with no country named, "Tbilisi, Georgia" and
+    // "Perth, WA" read as US cities. The state rule takes that reading, and the answer is marked to check.
+    expect(stateOf('Tbilisi, Georgia')).toBe('Georgia');
+    expect(stateOf('Perth, WA')).toBe('Washington');
+  });
+});
+
+describe('stateOption', () => {
+  const NAMES = ['Alabama', 'Alaska', 'Texas', 'New York'];
+  const CODES = ['AL', 'AK', 'TX', 'NY'];
+
+  it('the one option that is the state, in the way the list writes it', () => {
+    expect(stateOption(NAMES, 'Texas')).toBe('Texas');
+    expect(stateOption(CODES, 'Texas')).toBe('TX');
+    expect(stateOption(['Texas (TX)', 'California (CA)'], 'Texas')).toBe('Texas (TX)');
+    expect(stateOption(['TX, Texas', 'CA, California'], 'Texas')).toBe('TX, Texas');
+    expect(stateOption(['US-TX', 'US-CA'], 'Texas')).toBe('US-TX');
+    expect(stateOption(['TX, USA', 'CA'], 'Texas')).toBe('TX, USA');
+    expect(stateOption(['texas', 'california'], 'Texas')).toBe('texas');
+    expect(stateOption(['New York'], 'New York')).toBe('New York');
+    expect(stateOption(['NY'], 'New York')).toBe('NY');
+  });
+
+  it('nothing for the country, for several spellings of it, or for a list with no such state', () => {
+    expect(stateOption(['United States', 'Canada'], 'Texas')).toBeNull();
+    expect(stateOption(['US', 'USA'], 'Texas')).toBeNull();
+    expect(stateOption(['United States of America'], 'Texas')).toBeNull();
+    expect(stateOption(['Texas', 'TX'], 'Texas')).toBeNull(); // both spellings: which one the list means is not ours to pick
+    expect(stateOption(['Texas', 'Texas (TX)'], 'Texas')).toBeNull();
+    expect(stateOption(NAMES, 'Hawaii')).toBeNull();
+    expect(stateOption([], 'Texas')).toBeNull();
+    expect(stateOption(NAMES, 'Typos')).toBeNull();
+    expect(stateOption(['Oregon or Washington'], 'Oregon')).toBeNull(); // the code "OR" inside another option is no option
+    expect(stateOption(['Maine'], 'Maryland')).toBeNull();
   });
 });

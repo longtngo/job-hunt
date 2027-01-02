@@ -207,7 +207,8 @@ export class FillService implements OnModuleDestroy {
       else if (value !== undefined) {
         // Their saved answer on an "only you" or pay question is tagged with that question, to be checked.
         const own = (w === 'you' || w === 'pay') && p.savedId !== undefined ? saved.find((x) => x.id === p.savedId) : undefined;
-        const it = filled(f, value, 'details');
+        // 305: a rule that reads an answer out of a profile detail is not a detail the person stated, so it is shown as a guess to check.
+        const it = filled(f, value, 'details', undefined, p.guess && { from: 'ai', basis: 'guess' });
         run.items.set(f.id, it.state !== 'fill' ? (w && it.state === 'left' && it.why === 'no-answer' ? left(f, w) : it) : own ? { ...it, from: 'ai', basis: 'saved', saved: own.question } : it);
       } else if (w) run.items.set(f.id, left(f, w));
       else if (p.ask?.reason === 'essay' && !p.ask.aim) essays.push(f);

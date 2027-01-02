@@ -64,6 +64,36 @@ export function isUsPlace(place: string): boolean {
   return (!country || US.includes(country)) && US_STATES.some((s) => s.includes(region));
 }
 
+/** A state's name as a page writes it: every word capitalized, "of" left small ("district of columbia" is District of Columbia). */
+const title = (s: string) => s.split(' ').map((w, i) => (i && w === 'of' ? w : w[0].toUpperCase() + w.slice(1))).join(' ');
+
+/** The state of a US city by its full name ("Austin, TX" is Texas), or null: the reading `isUsPlace` makes of it. */
+export function stateOf(place: string): string | null {
+  if (!isUsPlace(place)) return null;
+  const region = place.split(',').map(key)[1];
+  const s = US_STATES.find((x) => x.includes(region));
+  return s === undefined ? null : title(s[1]);
+}
+
+/** Tokens that are the country and not the state, and may sit at either end of an option ("US-TX", "TX, USA"). */
+const COUNTRY_TOKEN = new Set(['us', 'usa']);
+
+/** The one option that is the state `name`: its name, its two-letter code, or both, a country token at either end aside. Several, or none, is none. */
+export function stateOption(options: string[], name: string): string | null {
+  const s = US_STATES.find((x) => key(x[1]) === key(name));
+  if (!s) return null;
+  const [code] = s;
+  const words = s[1].split(' ');
+  const shapes = [words, [code], [...words, code], [code, ...words]];
+  const hits = [...new Set(options.filter((o) => {
+    let ws = key(o).split(' ').filter(Boolean);
+    while (COUNTRY_TOKEN.has(ws[0] ?? '')) ws = ws.slice(1);
+    while (COUNTRY_TOKEN.has(ws[ws.length - 1] ?? '')) ws = ws.slice(0, -1);
+    return shapes.some((a) => a.length === ws.length && a.every((w, i) => w === ws[i]));
+  }))];
+  return hits.length === 1 ? hits[0] : null;
+}
+
 /** The one option of a phone's country list ("United States +1") for the country of `place`, or null. Only when every option ends in a dial code; a `phone` written with its own code must agree. */
 export function dialOption(options: string[], place: string, phone: string): string | null {
   const parts = place.split(',').map(key);

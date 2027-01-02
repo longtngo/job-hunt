@@ -1,14 +1,15 @@
 // Resolving form values (design §4 step 4, I3, I5-I7, I10, I11, I14, I15): rules route by `classOf`. The user's own values are kept,
 // then this run's answers (an essay the agent drafted is one); what `gate` holds (consent, signature, only the user's) is never guessed;
 // another person's section is asked or skipped; a label-only other person takes a word-for-word saved answer, else is asked;
-// a plain text or date box whose whole label asks for today gets today in the format it asks for (291), never the AI and never a saved answer; profile rules; a voluntary field with a topic is set from the profile on an
-// exact option, else left to the AI when its detail is known and it lists options, else asked (with the fill switch on, a
+// a plain text or date box whose whole label asks for today gets today in the format it asks for (291), never the AI and never a saved answer; profile rules (305 adds two the plain rules do not
+// reach: work permission "for any employer", answered only when the profile can say it and never left to the AI, and the state one lives or works from, read from the city and marked to check);
+// a voluntary field with a topic is set from the profile on an exact option, else left to the AI when its detail is known and it lists options, else asked (with the fill switch on, a
 // one-topic self-identification question is answered from that saved answer, see `selfIdRead`; any other keeps the exact option
 // only, and not on a secret, sex at birth, trans, two topics or a one-race list); saved answers; pay with no saved answer that
 // fits is asked; undrafted essays are asked. The rest goes to the AI, whose values land on options
 // only, and whatever it does not know is asked (required) or skipped. A field aimed at an AI (a trap, or a question about
 // your AI use) is checked before all of that and never answered by the app: asked, or (an optional trap) left alone.
-import { ApplyDetails, type ApplyMapOutput, asksAiUse, countryOption, dialOption, type FieldSource, isUsPlace, localDay, placeOption, type prompts, type Question, type SavedAnswer, trapIn } from '@jh/shared';
+import { ApplyDetails, type ApplyMapOutput, asksAiUse, countryOption, dialOption, type FieldSource, isUsPlace, localDay, placeOption, type prompts, type Question, type SavedAnswer, stateOf, stateOption, trapIn } from '@jh/shared';
 import { clean, GENDER, genderList, isVoluntary, MARKS, namesResume, orientList, pronounList, RACE, RACE_ASKED, raceList, raceTerms, type Topic, VOLUNTARY } from '@jh/shared/private-answers';
 import type { z } from 'zod';
 import { type Field, isSecret, REQUIRED_MARK } from './extract';
@@ -56,6 +57,21 @@ const PROFILE: [RegExp, (d: ApplyDetails) => string | undefined][] = [
 ];
 /** A label naming someone else's details, or work ones; tested on the raw label, without the "authorized to work" phrase. */
 const NOT_YOURS = /referr|emergency|reference|employer|company|school|manager|extension|experience|office|relocat|hear about|\bwork\b/i;
+// Backlog 305: two questions the profile can answer but the plain rules do not reach. Each is matched on the whole normalized
+// label, so a wording that is not here changes nothing from today.
+/** The country names and the starts the plain work-permission rule takes. */
+const CTRY = '(?:the )?(?:us|usa|united states(?: of america)?)';
+const SHORT = '(?:us|usa|united states(?: of america)?)';
+const LEAD = '(?:(?:are you )?(?:legally )?(?:currently )?)?';
+/** "Are you authorized to work in the US for any employer?" and its wordings. It asks more than the plain question: that you
+ *  may work for any employer with no sponsorship now or later, so `NOT_YOURS` cannot guard it and it is matched whole. */
+const ANY_WORK = new RegExp(`^${LEAD}authori[sz]ed to work (?:in ${CTRY} for any employer|for any employer in ${CTRY}|for any ${SHORT} employer|in ${CTRY} without(?: any)? restriction(?:s)?)$`);
+/** What the profile says about it: No when not authorized, Yes only when authorized and no sponsorship now or later, else nothing. */
+const anyWork = (d: ApplyDetails): string | undefined =>
+  d.authorizedUs === 'No' ? 'No' : d.authorizedUs === 'Yes' && d.sponsorship === 'No, now or later' ? 'Yes' : undefined;
+/** The state one lives or works from: "which/what state ... work/live/reside from or in", or "state of residence/residency".
+ *  A preference ("willing", "looking to work in"), a licence, a move, several states or another person's state is none of these shapes. */
+const HOME_STATE = /^(?:in )?(?:which|what) state (?:(?:are|do|will) you (?:currently )?(?:be )?(?:working|work|living|live|residing|reside|located|based|situated)(?: (?:from|in|at))?|(?:are you (?:wanting|looking) to|would you) (?:be )?work(?:ing)? from)$|^(?:current )?state of (?:residence|residency)$/;
 /** A section or label about another person (C1). A section never reaches the profile, saved answers or the AI; a label alone takes a word-for-word saved answer or is asked, never the profile or the AI. */
 const OTHERS = /\b(?:references?|referees?|emergency|next of kin|guarantors?|supervisors?|managers?|spouses?|parents?|partners?|child(?:ren)?|dependents?(?!\s+(?:up)?on\b)|co-applicants?|household|family members?|beneficiar(?:y|ies))\b/i;
 /** Profile details the AI may see: never the voluntary ones (I15). */
@@ -413,7 +429,11 @@ function rule(f: Field, c: ResolveCtx, resumeId?: string): FillPlan | null {
   const label = savedKey(f.label.replace(/\((optional|e\.?\s?g\b[^)]*)\)/gi, '')).replace(/\./g, ''); // "U.S." is "us" to the profile rules
   const p = NOT_YOURS.test(f.label.replace(/authori[sz]ed to work/gi, '')) ? undefined : PROFILE.find(([re]) => re.test(label));
   const profiled = p?.[1](c.details);
-  const byProfile = p && (put(f, p[0] === PHONE ? picker(f, c.details) ?? profiled : profiled, 'profile') ?? (p[0] === PLACE ? put(f, placeOption(f.options, profiled ?? '') ?? undefined, 'profile') : null));
+  const plain = p && (put(f, p[0] === PHONE ? picker(f, c.details) ?? profiled : profiled, 'profile') ?? (p[0] === PLACE ? put(f, placeOption(f.options, profiled ?? '') ?? undefined, 'profile') : null));
+  // 305: "for any employer" asks more than the plain question, so only a definite pair of profile details answers it, and then
+  // exactly as the plain answer is filled. `NOT_YOURS` refuses every label with "employer", so this is matched whole instead.
+  const anyEmployer = ANY_WORK.test(label) && !OTHERS.test(label);
+  const byProfile = plain ?? (anyEmployer ? put(f, anyWork(c.details), 'profile') : null);
   // Held (consent, signature, only the user's): never guessed. A profile value of the user's own question still fills, but never
   // as a signature; "only you" also takes their own word-for-word saved answer.
   const g = gate(f, weakToo(cls));
@@ -444,6 +464,11 @@ function rule(f: Field, c: ResolveCtx, resumeId?: string): FillPlan | null {
     }
   }
   if (byProfile) return byProfile;
+  // 305: left to the user. A saved answer to the very same question may fill it; the AI never may, so a plan is always returned.
+  if (anyEmployer) {
+    const own = key ? c.saved.find((x) => x.key === key && !x.secret) : undefined;
+    return (own && put(f, own.answer, 'saved', own.id)) || reask(f);
+  }
   const on = fillsSelfId(c.details);
   const t = on ? selfIdTopic(f) : null;
   if (t) {
@@ -476,6 +501,16 @@ function rule(f: Field, c: ResolveCtx, resumeId?: string): FillPlan | null {
   // A saved salary is the user's earlier answer to a question always asked: reviewed like one (`asked`).
   const bySaved = s && put(f, s.answer, isPay(f) ? 'asked' : 'saved', s.id);
   if (bySaved) return bySaved;
+  // 305: the state one lives or works from, read from the city of the profile. Nothing given states it, so it is marked to
+  // check like an AI guess and not like a detail from the profile. A saved answer to the same question was tried above.
+  if (HOME_STATE.test(label)) {
+    const state = stateOf(c.details.city ?? '');
+    const want = state === null ? null : listed(f) ? stateOption(f.options, state) : state;
+    if (want) {
+      const plan = put(f, want, 'guess');
+      if (plan) return { ...plan, guess: true };
+    }
+  }
   // The country list beside a phone, by its dial codes: the country of the city.
   if (label === 'country') {
     const dial = put(f, dialOption(f.options, c.details.city ?? '', c.details.phone ?? '') ?? undefined, 'profile');

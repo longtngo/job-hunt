@@ -600,6 +600,39 @@ describe('lists', () => {
   });
 });
 
+// Backlog 305: the two labels of the user's form, as the page wrote them.
+describe('305: the two known answers', () => {
+  const at = (o: object) => s.h.db.update(profile).set({ applyJson: JSON.stringify({ ...DETAILS, city: 'Austin, TX', ...o }) }).where(eq(profile.id, 1)).run();
+  const work = () => field('w', 'Are you authorized to work in the US for any employer?', { kind: 'select', options: ['No', 'Yes'] });
+  const state = () => field('s', 'Which state are you wanting to work from?', { required: false });
+
+  it('both are answered by the rules, the state as a guess to check, and the AI is not asked for either', async () => {
+    at({ authorizedUs: 'Yes', sponsorship: 'No, now or later' });
+    const r = await done(start([work(), state()]));
+    expect(item(r, 'w')).toEqual({ id: 'w', required: true, state: 'fill', value: 'Yes', option: 1, from: 'details' });
+    expect(item(r, 's')).toEqual({ id: 's', required: false, state: 'fill', value: 'Texas', from: 'ai', basis: 'guess' });
+    expect(s.map).toHaveLength(0);
+    expect(s.essay).toHaveLength(0);
+  });
+
+  it('the work question is left to the user when the profile cannot say it, and the AI is still not asked', async () => {
+    at({ authorizedUs: 'Yes', sponsorship: 'Yes' });
+    const r = await done(start([work(), state()]));
+    expect(why(item(r, 'w'))).toBe('no-answer');
+    expect(item(r, 'w').state).toBe('left');
+    expect(value(item(r, 's'))).toBe('Texas');
+    expect(s.map).toHaveLength(0);
+  });
+
+  it('a non-US city leaves the state to the AI, as today', async () => {
+    at({ authorizedUs: 'Yes', sponsorship: 'No, now or later' });
+    s.h.db.update(profile).set({ applyJson: JSON.stringify({ ...DETAILS, city: 'London', authorizedUs: 'Yes', sponsorship: 'No, now or later' }) }).where(eq(profile.id, 1)).run();
+    const r = await done(start([work(), state()]));
+    expect(why(item(r, 's'))).toBe('no-answer');
+    expect(idsIn(s.map[0].prompt)).toEqual(['s']);
+  });
+});
+
 describe('invisible characters', () => {
   it('do not change what a question is taken for, and an option goes back in the page\'s own text', async () => {
     const options = ['Bos\u200bton', 'Aus\u00adtin'];

@@ -95,6 +95,210 @@ describe('a phone box with no country chosen', () => {
   });
 });
 
+// Backlog 305: two known answers the form leaves empty today. A wrong answer goes into a real application, so a label that
+// is not clearly one of these questions changes nothing.
+describe('305: authorized to work for any employer', () => {
+  const q = 'Are you authorized to work in the US for any employer?';
+  const bare: ApplyDetails = { fullName: 'Ada King Lovelace', email: 'ada@x.io', phone: '5550100', city: 'London' };
+  const at = (o: Partial<ApplyDetails>) => ctx({ details: { ...bare, ...o } });
+  /** The four shapes a Yes/No question takes on a page. */
+  const shapes: [string, Partial<FillField>][] = [
+    ['a text box', {}],
+    ['a select', { kind: 'select', options: ['No', 'Yes'] }],
+    ['radios', { kind: 'radio', options: ['Yes', 'No'] }],
+    ['Yes/No buttons', { kind: 'buttons', options: ['Yes', 'No'] }],
+  ];
+  const both: ApplyDetails = { authorizedUs: 'Yes', sponsorship: 'No, now or later' };
+
+  it('filled as the plain work-permission answer is today, on every shape', () => {
+    for (const [shape, kind] of shapes) {
+      expect(one(f(q, kind), at(both)).plan, shape).toMatchObject({ value: 'Yes', source: 'profile' });
+      expect(one(f(q, kind), at({ authorizedUs: 'No' })).plan, shape).toMatchObject({ value: 'No', source: 'profile' });
+      expect(one(f(q, kind), at({ authorizedUs: 'No', sponsorship: 'Yes' })).plan, shape).toMatchObject({ value: 'No', source: 'profile' });
+    }
+    // The action is the field's own, and the plain rule gives it.
+    expect(one(f(q, { kind: 'select', options: ['No', 'Yes'] }), at(both)).plan?.action).toBe('select');
+    expect(one(f(q, { kind: 'radio', options: ['Yes', 'No'] }), at(both)).plan?.action).toBe('check');
+    expect(one(f(q, { kind: 'buttons', options: ['Yes', 'No'] }), at(both)).plan?.action).toBe('check');
+  });
+
+  it('left to the user when the profile cannot say it: never into an AI call, and a saved answer of the same question may fill it', () => {
+    const cases: [string, Partial<ApplyDetails>][] = [
+      ['authorized, sponsorship later', { authorizedUs: 'Yes', sponsorship: 'Yes' }],
+      ['authorized, sponsorship unset', { authorizedUs: 'Yes' }],
+      ['authorized unset', {}],
+      ['authorized unset, sponsorship set', { sponsorship: 'No, now or later' }],
+    ];
+    for (const [what, o] of cases)
+      for (const [shape, kind] of shapes) {
+        const r = one(f(q, kind), at(o));
+        expect(r.leftover, `${what}, ${shape}`).toEqual([]);
+        expect(r.plan?.action, `${what}, ${shape}`).toBe('skip'); // optional: left blank
+        expect(r.plan?.value, `${what}, ${shape}`).toBeUndefined();
+        expect(one(f(q, { ...kind, required: true }), at(o)).plan?.action, `${what}, ${shape}, required`).toBe('ask');
+      }
+    // A saved answer to the very same question fills it, word for word, as the user's own.
+    const box = f(q);
+    expect(one(box, { ...at({ authorizedUs: 'Yes', sponsorship: 'Yes' }), saved: [saved(q, 'No, not for this employer', savedKey(q))] }).plan).toMatchObject({ value: 'No, not for this employer', source: 'saved' });
+    // The profile still comes first when it can answer; a saved answer is what is left when it cannot.
+    const pick = f(q, { kind: 'select', options: ['No', 'Yes'] });
+    expect(one(pick, { ...at({ authorizedUs: 'Yes', sponsorship: 'Yes' }), saved: [saved(q, 'Yes', savedKey(q))] }).plan).toMatchObject({ value: 'Yes', source: 'saved' });
+    expect(one(pick, at(both)).plan).toMatchObject({ value: 'Yes', source: 'profile' });
+    // A secret saved answer is not it.
+    expect(one(box, { ...at({ authorizedUs: 'Yes', sponsorship: 'Yes' }), saved: [{ ...saved(q, 'Yes', savedKey(q)), secret: true }] }).plan?.action).toBe('skip');
+  });
+
+  it('the wordings, the starts and the country names the plain rule takes', () => {
+    const hit = [
+      'Are you authorized to work in the US for any employer?',
+      'are you authorized to work in the us for any employer',
+      'Are you legally authorized to work in the United States of America for any employer?',
+      'Are you currently authorized to work in the USA for any employer?',
+      'Authorized to work in the US for any employer',
+      'Are you authorized to work for any US employer?',
+      'Are you authorized to work for any employer in the US?',
+      'Are you authorized to work in the US without restriction?',
+      'Are you authorized to work in the US without any restrictions?',
+      'Are you authorized to work in the U.S. for any employer? *',
+      'Are you authorized to work in the US for any employer? (required)',
+      'Are   you authorized to work in the  US for any employer?',
+    ];
+    for (const label of hit) expect(one(f(label), at(both)).plan?.value, label).toBe('Yes');
+  });
+
+  it('a label that is not this question is left exactly as today', () => {
+    const miss = [
+      'Are you authorized to work in the US for your current employer?',
+      'Are you authorized to work in the US for our company?',
+      'Are you authorized to work in the US for any employer other than this one?',
+      'Are you authorized to work in the US for any employer without sponsorship?',
+      'Are you authorized to work in the US for any employer, and do you need sponsorship?',
+      'Are you authorized to work in Canada for any employer?',
+      'Are you authorized to work in the US without sponsorship?',
+      'Do you have work permission for any employer?',
+      'Are you authorized to work in the US for any employer now or in the future?',
+      // ten more of my own: a second part, another country, somebody else, words the rule does not take
+      'Are you authorized to work in the US for any employer? If yes, list them.',
+      'Are you authorized to work in the US for any employer on a permanent basis?',
+      'Will you be authorized to work in the US for any employer?',
+      'Are you authorized to work in the US for any employer or do you need sponsorship?',
+      'Are you authorized to work in the UK for any employer?',
+      'Is the applicant authorized to work in the US for any employer?',
+      'Are you authorized to work in the US for any employer? (select all that apply)',
+      'Employer work authorization for any employer',
+      'Are you authorized to work in the US for any employer now?',
+      'Do you require sponsorship to work in the US for any employer?',
+    ];
+    for (const label of miss) expect(one(f(label), at(both)).leftover, label).toHaveLength(1);
+  });
+
+  it('somebody else\'s permission is never the profile\'s answer', () => {
+    for (const label of ['Is your spouse authorized to work in the US for any employer?', 'Are your parents authorized to work in the US for any employer?']) {
+      const r = one(f(label), at(both));
+      expect(r.plan?.source, label).toBeUndefined();
+      expect(r.plan?.value, label).toBeUndefined();
+    }
+  });
+
+  it('the plain question and the sponsorship question stay exactly as they are', () => {
+    // The plain question does not look at sponsorship; the new one does.
+    expect(one(f('Are you authorized to work in the US?'), at({ authorizedUs: 'Yes', sponsorship: 'Yes' })).plan).toMatchObject({ value: 'Yes', source: 'profile' });
+    expect(one(f('Will you now or in the future require sponsorship?'), at(both)).plan).toMatchObject({ value: 'No, now or later', source: 'profile' });
+  });
+});
+
+describe('305: the state one lives or works from', () => {
+  const austin = ctx({ details: { ...details, city: 'Austin, TX' } });
+  /** Each shape with the answer it should get from "Austin, TX". */
+  const shapes: [string, Partial<FillField>, string][] = [
+    ['a text box', {}, 'Texas'],
+    ['a select of names', { kind: 'select', options: ['Alabama', 'Texas', 'New York'] }, 'Texas'],
+    ['radios of codes', { kind: 'radio', options: ['TX', 'CA', 'NY'] }, 'TX'],
+    ['buttons that write the state and its code', { kind: 'buttons', options: ['Texas (TX)', 'California (CA)'] }, 'Texas (TX)'],
+  ];
+  const labels = [
+    'Which state are you wanting to work from?',
+    'What state do you live in?',
+    'Which state do you currently reside in?',
+    'Current State of Residency',
+    'State of residence',
+    'Which state will you be working from?',
+    'In which state do you live?',
+    'Which state would you be working from?',
+  ];
+
+  it('the state of the profile city, on every label and every shape, marked to check', () => {
+    for (const label of labels)
+      for (const [shape, kind, want] of shapes)
+        expect(one(f(label, kind), austin).plan, `${label}, ${shape}`).toMatchObject({ value: want, source: 'guess', guess: true });
+  });
+
+  it('a saved answer to the very same question comes first', () => {
+    const box = f('What state do you live in?');
+    expect(one(box, { ...austin, saved: [saved(box.label, 'California', savedKey(box.label))] }).plan).toMatchObject({ value: 'California', source: 'saved' });
+    const pick = f('Which state do you live in?', { kind: 'select', options: ['California', 'Texas'] });
+    expect(one(pick, { ...austin, saved: [saved(pick.label, 'California', savedKey(pick.label))] }).plan).toMatchObject({ value: 'California', source: 'saved' });
+  });
+
+  it('nothing when the city is not in the US, or the list has no one option for the state', () => {
+    for (const label of labels) {
+      expect(one(f(label), ctx({ details: { ...details, city: 'London' } })).leftover, label).toHaveLength(1);
+      expect(one(f(label), ctx({ details: { ...details, city: 'Toronto, ON' } })).leftover, label).toHaveLength(1);
+      expect(one(f(label), ctx({ details: { ...details, city: 'Austin, TX, Canada' } })).leftover, label).toHaveLength(1);
+      expect(one(f(label), ctx({ details: { ...details, city: '' } })).leftover, label).toHaveLength(1);
+    }
+    expect(one(f('What state do you live in?', { kind: 'select', options: ['Alabama', 'New York'] }), austin).leftover).toHaveLength(1);
+    expect(one(f('What state do you live in?', { kind: 'select', options: ['Texas', 'TX'] }), austin).leftover).toHaveLength(1);
+    expect(one(f('What state do you live in?', { kind: 'select', options: ['Texas', 'Texas (TX)'] }), austin).leftover).toHaveLength(1);
+  });
+
+  it('a label that is not this question is left exactly as today', () => {
+    const miss = [
+      'Which states are you willing to relocate to?',
+      'Which state are you willing to relocate to?',
+      'Which state are you willing to work in?',
+      'What state are you licensed in?',
+      'State your reason',
+      'What is the state of incorporation?',
+      'State',
+      'State or province of your employer',
+      'Which state do you want to work in after relocation?',
+      'Which state do you live and work in?',
+      'In which country do you live?',
+      // ten more of my own: a preference, a licence, another person's, a second part, several states
+      'Which state are you willing to work from?',
+      'Which state do you prefer to work from?',
+      'Which state do you want to live in?',
+      'What state do you live in or plan to move to?',
+      'Which state will your employer be in?',
+      'What state is the office in?',
+      'State of the job',
+      'Which state do you hold a license in?',
+      'Which state are you looking to work in?',
+      'What state are you wanting to live in?',
+      'Which state can you work in?',
+      'What state would you live in?',
+      'Current state of the company',
+      'Which states do you live in?',
+      'What state do you consider home?',
+      'What state do you live in or work from?',
+    ];
+    for (const label of miss) expect(one(f(label), austin).leftover, label).toHaveLength(1);
+  });
+
+  it('a school\'s or a reference\'s state is never the profile\'s answer', () => {
+    for (const label of ['What state is your school in?', 'Which state is your reference in?']) {
+      const r = one(f(label), austin);
+      expect(r.plan?.source, label).toBeUndefined();
+    }
+  });
+
+  it('the required mark, extra spaces and other case aside', () => {
+    for (const label of ['Which state are you wanting to work from? *', 'What state do you live in? (required)', '  WHICH STATE DO YOU CURRENTLY RESIDE IN?  ', 'Current   State of Residency'])
+      expect(one(f(label), austin).plan?.value, label).toBe('Texas');
+  });
+});
+
 describe('matchOption', () => {
   it('options exact', () => {
     expect(matchOption(['Canada', 'United States'], ' united states ')).toEqual({ option: 'United States', loose: false });
