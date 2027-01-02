@@ -187,6 +187,31 @@ export const gaps = (): Gap[] =>
     if (!was) first.set(el, { shows, at: performance.now() });
     return !was || was.shows === shows || ![box, ...group].some((e) => (heardAt.get(e) ?? -Infinity) > was.at);
   });
+/** A button that sends the form, or a link: a question inside one is not pressed, as today. */
+const DRAWN_SEND = 'button:not([type=button]):not([type=reset]), input[type=submit], input[type=image], a[href]';
+/** Backlog 306: a radiogroup of buttons the page draws itself (no native input), each with its own words, all
+ *  different, and a question the gap finder found (not "A question with no words"): a radio field at once, with no AI
+ *  reading. Radios in no radiogroup, checkboxes, switches, a disabled radio, a group in a button that sends or a link: as today. */
+function drawnRadios(): Found[] {
+  const out: Found[] = [];
+  for (const g of asked) {
+    if (g.kind !== 'choice') continue;
+    const label = g.label.trim();
+    if (label === '' || label === 'A question with no words') continue;
+    const el = elementsOf(g.id)[0];
+    const group = el?.closest('[role=radiogroup]');
+    if (!group) continue;
+    if (group.closest(DRAWN_SEND) || group.querySelector('input[type=radio], input[type=checkbox], [role=checkbox], [role=switch]')) continue;
+    const radios = [...group.querySelectorAll('[role=radio]')];
+    if (radios.length < 2) continue;
+    if (radios.some((r) => r.matches(':disabled') || r.hasAttribute('disabled') || r.getAttribute('aria-disabled') === 'true')) continue;
+    const words = radios.map((r) => norm(r.getAttribute('aria-label')) || norm(r.textContent));
+    if (words.some((w) => w === '') || new Set(words.map((w) => w.toLowerCase())).size !== words.length) continue;
+    out.push({ els: radios, kind: 'radio', label: g.label, required: g.required, options: words });
+  }
+  return out;
+}
+
 /**
  * The page's questions. The one way fill.js reads them: ids stay what an earlier read gave, and no new element is given
  * an id an element of the page already carries.
@@ -194,11 +219,24 @@ export const gaps = (): Gap[] =>
 export function readFields(): Field[] {
   for (const e of document.querySelectorAll<HTMLElement>('[data-jh-f], [data-jh-c], [data-jh-g]'))
     for (const k of ['jhF', 'jhC', 'jhG']) nextId = Math.max(nextId, Number(e.dataset[k]) + 1 || 0);
-  const read = quietScan(scanArgs({ formKnown: false, written: {}, nextId }), { found, raised });
+  let read = quietScan(scanArgs({ formKnown: false, written: {}, nextId }), { found, raised });
   nextId = read.nextId;
   asked = read.gaps;
   // The read has just given ids to new elements.
   if (pass) pass.byId = undefined;
+  // Backlog 306: a drawn radiogroup is a radio field at once. Read again once; keep only what the reader bears out, so
+  // a group drawn anew is still filled by the found path (its signs relocate it).
+  const drawn = drawnRadios();
+  if (drawn.length) {
+    found.push(...drawn);
+    read = quietScan(scanArgs({ formKnown: false, written: {}, nextId }), { found, raised });
+    nextId = read.nextId;
+    asked = read.gaps;
+    if (pass) pass.byId = undefined;
+    const seen = new Set<Element>(read.fields.filter((f) => f.found).flatMap((f) => elementsOf(f.id)));
+    const kept = drawn.filter((q) => q.els.every((e) => seen.has(e)));
+    if (kept.length !== drawn.length) found = found.filter((q) => !drawn.includes(q) || kept.includes(q));
+  }
   const seenNow = onePass(() =>
     read.fields.map((f) => {
       const els = elementsOf(f.id);

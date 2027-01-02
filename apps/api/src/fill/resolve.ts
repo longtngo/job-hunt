@@ -539,6 +539,16 @@ export function resolveRules(fields: Field[], ctx: ResolveCtx): { plans: FillPla
 export type MapOut = z.infer<typeof ApplyMapOutput>;
 export type MapIn = Omit<Parameters<typeof prompts.applyMap>[0], 'job' | 'resume'>;
 
+/** Backlog 306: "Strong Yes" beside "Yes", and "Strong No" beside "No". The AI's strong answer is the plain one, toned
+ *  down and marked to check. Options with no plain twin ("Strongly agree" beside "Agree") are not this, and stay. */
+const TWIN: Record<string, string> = { 'strong yes': 'yes', 'strongly yes': 'yes', 'strong no': 'no', 'strongly no': 'no' };
+function toned(f: Field, p: FillPlan): FillPlan {
+  if (!listed(f) || p.value === undefined) return p;
+  const twin = TWIN[key(p.value)];
+  const plain = twin ? f.options.find((o) => key(o) === twin) : undefined;
+  return plain ? { ...p, value: plain, guess: true } : p;
+}
+
 /** The AI's values for the leftover fields; `ai` null (error, timeout) leaves every field unknown. */
 export function applyAi(fields: Field[], ai: MapOut | null): FillPlan[] {
   return fields.map((f) => {
@@ -554,7 +564,9 @@ export function applyAi(fields: Field[], ai: MapOut | null): FillPlan[] {
     }
     if (cls !== 'plain') return unknown; // any class not handled above
     if (a?.aimedAtAi) return aimed(f, 'trap'); // the model's second opinion: its value is dropped
-    return (a && a.value !== null && a.basis !== 'unknown' && put(f, a.value, 'guess')) || unknown;
+    const p = a && a.value !== null && a.basis !== 'unknown' ? put(f, a.value, 'guess') : null;
+    // Only what the person saved themselves may be the strong one.
+    return (p && a?.basis !== 'saved' ? toned(f, p) : p) ?? unknown;
   });
 }
 

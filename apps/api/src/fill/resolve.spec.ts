@@ -886,6 +886,43 @@ describe('a Yes/No pair', () => {
   });
 });
 
+// Backlog 306: a strong Yes/No the AI gave is the plain one, marked to check; what the person saved stays as saved.
+describe('a strong Yes/No answer (backlog 306)', () => {
+  const rippling = (o: Partial<Field> = {}) =>
+    f('Do you have 10 years of Software Engineering experience?', { kind: 'radio', options: ['Strong No', 'No', 'Yes', 'Strong Yes'], required: true, ...o });
+  const spelled = (o: Partial<Field> = {}) =>
+    f('Have you worked directly with executive leadership?', { kind: 'radio', options: ['No', 'Strongly no', 'Yes', 'Strongly yes'], required: true, ...o });
+  const ai = (x: Field, value: string, basis: 'guess' | 'saved' | 'resume' | 'profile' = 'guess') =>
+    applyAi([x], { fields: [{ id: x.id, value, basis, essay: false }] })[0];
+
+  it.each<[string, Field, string, 'guess' | 'saved' | 'resume' | 'profile', object, boolean | undefined]>([
+    ["the AI's Strong Yes becomes Yes, to check", rippling(), 'Strong Yes', 'guess', { value: 'Yes', source: 'guess' }, true],
+    ["the AI's Strong No becomes No, to check", rippling(), 'Strong No', 'guess', { value: 'No', source: 'guess' }, true],
+    ['Strongly yes becomes Yes, to check', spelled(), 'Strongly yes', 'guess', { value: 'Yes', source: 'guess' }, true],
+    ['Strongly no becomes No, to check', spelled(), 'Strongly no', 'guess', { value: 'No', source: 'guess' }, true],
+    ['a Strong Yes the AI read in the resume becomes Yes, to check', rippling(), 'Strong Yes', 'resume', { value: 'Yes', source: 'guess' }, true],
+    ['a Strong No the AI read in the profile becomes No, to check', rippling(), 'Strong No', 'profile', { value: 'No', source: 'guess' }, true],
+    ['a plain Yes is left as it is', rippling(), 'Yes', 'guess', { value: 'Yes', source: 'guess' }, undefined],
+    ['a saved Strong Yes stays Strong Yes, not toned and not marked', rippling(), 'Strong Yes', 'saved', { value: 'Strong Yes' }, undefined],
+  ])('%s', (_name, field, value, basis, want, guess) => {
+    const plan = ai(field, value, basis);
+    expect(plan).toMatchObject(want);
+    expect(plan.guess).toBe(guess);
+  });
+
+  it('Strongly agree beside Agree is not a Yes/No pair: it stays, unmarked', () => {
+    const agree = f('How much do you agree?', { kind: 'radio', options: ['Agree', 'Strongly agree'] });
+    expect(ai(agree, 'Strongly agree')).toMatchObject({ value: 'Strongly agree', source: 'guess' });
+    expect(ai(agree, 'Strongly agree').guess).toBeUndefined();
+  });
+
+  it('a strong answer with no plain twin stays', () => {
+    const lone = f('Q', { kind: 'radio', options: ['Strong Yes', 'Strong No'] });
+    expect(ai(lone, 'Strong Yes')).toMatchObject({ value: 'Strong Yes' });
+    expect(ai(lone, 'Strong Yes').guess).toBeUndefined();
+  });
+});
+
 describe('a typeahead', () => {
   it('is asked as free text, with no options', () => {
     expect(applyAi([f('Country', { kind: 'combobox', required: true })], null)[0].ask).toMatchObject({ kind: 'text', options: [] });

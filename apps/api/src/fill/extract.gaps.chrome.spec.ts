@@ -172,6 +172,44 @@ describe('readPage: what real forms had read wrong (backlog 5)', () => {
   });
 });
 
+// Backlog 306: Rippling draws its required star with CSS on an empty element after the question, so no text says it.
+describe('readPage: a CSS star on a drawn radiogroup (backlog 306)', () => {
+  const STAR = '<style>.st::after{content:"*"}</style>';
+  const group = (id: string, words = ['Yes', 'No']) =>
+    `<div role=radiogroup aria-labelledby=${id}>${words.map((w) => `<div role=radio tabindex=0 aria-checked=false aria-label="${w}" style="height:24px">${w}</div>`).join('')}</div>`;
+
+  it('an empty element after the question that draws a star makes the gap required', async () => {
+    const { gaps } = await gapsOf(form(`${STAR}<p id=q>Do you have 10 years of experience? <span class=st></span></p>${group('q')}`));
+    expect(gaps).toEqual([{ label: 'Do you have 10 years of experience?', required: true, kind: 'choice' }]);
+  });
+
+  it('a star drawn with ::before counts too', async () => {
+    const { gaps } = await gapsOf(form('<style>.st::before{content:"✱"}</style><p id=q>Have you worked with leadership? <span class=st></span></p>' + group('q')));
+    expect(gaps).toEqual([{ label: 'Have you worked with leadership?', required: true, kind: 'choice' }]);
+  });
+
+  it('the question without a star is not required', async () => {
+    const { gaps } = await gapsOf(form(`<p id=q>Have you worked with leadership? </p>${group('q')}`));
+    expect(gaps).toEqual([{ label: 'Have you worked with leadership?', required: false, kind: 'choice' }]);
+  });
+
+  it('a star that belongs to the next question is not this one\'s', async () => {
+    const { gaps } = await gapsOf(form(
+      `${STAR}<p id=q1>Do you have experience? </p>${group('q1')}<p id=q2>Have you worked with leadership? <span class=st></span></p>${group('q2')}`,
+    ));
+    expect(gaps).toEqual([
+      { label: 'Do you have experience?', required: false, kind: 'choice' },
+      { label: 'Have you worked with leadership?', required: true, kind: 'choice' },
+    ]);
+  });
+
+  it('a star on a question that is no radiogroup is not read by this rule', async () => {
+    // A Yes/No button pair with a CSS star: not a radiogroup, so the star rule does not mark it required.
+    const { gaps } = await gapsOf(form(`${STAR}<p>Can you travel? <span class=st></span></p><button type=button>Yes</button><button type=button>No</button>`));
+    expect(gaps).toEqual([{ label: 'Can you travel?', required: false, kind: 'buttons' }]);
+  });
+});
+
 describe('readPage: a read-only list box is a question to press, not words (backlog 301)', () => {
   /** Workable's "Notice period / availability": the real attributes, its site ids removed. */
   const BOX =

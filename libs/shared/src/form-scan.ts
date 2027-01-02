@@ -443,6 +443,18 @@ export function scan(
       MARK.test(s.content.replace(/^(["'])(.*)\1$/, '$2'))
     );
   };
+  // Backlog 306: Rippling draws the required star with CSS on an empty element after the question, so no text says it.
+  // Only for a radiogroup question's own words, before the group: that element, or one inside it, draws "*" or "✱".
+  const STAR = /^[*✱]+$/;
+  const cssStar = (el: Element, group: Element) => {
+    for (const e of [el, ...el.querySelectorAll('*')]) {
+      if (group.contains(e) || !cssShown(e)) continue;
+      for (const pseudo of ['::before', '::after'] as const) {
+        if (STAR.test(getComputedStyle(e, pseudo).content.replace(/^(["'])(.*)\1$/, '$2').trim())) return true;
+      }
+    }
+    return false;
+  };
   // Every rule below that main lacks (Ashby's title, the CSS star, the consent join) applies only inside Ashby's
   // per-question container; everywhere else the reader computes what main does.
   const inAshby = (u: Unit) => u.els[0].closest('[data-field-path]') !== null;
@@ -1430,7 +1442,8 @@ export function scan(
       for (let p = at.parentElement; !said && p && root.contains(p); p = p.parentElement) said = before(p, at);
       said ||= 'A question with no words';
       const label = said.length > 300 ? `${said.slice(0, 299)}…` : said;
-      const required = MARK.test(said) || must || q.ctl.some((e) => e.matches(REQ) || e.closest('[role=radiogroup]')?.getAttribute('aria-required') === 'true');
+      const group = q.ctl[0]?.closest('[role=radiogroup]') ?? null;
+      const required = MARK.test(said) || must || q.ctl.some((e) => e.matches(REQ) || e.closest('[role=radiogroup]')?.getAttribute('aria-required') === 'true') || (group !== null && cssStar(q.el, group));
       gapEls.add(at);
       gaps.push({ id: stamp([at], 'jhG', label.replace(MARK, '')).id, label, required, kind: c ? kindOfGap(c) : 'buttons' });
     };
