@@ -3,7 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { toast, type MessageBox } from '@/lib/messages';
-import type { JobDetail, LookView, OtherPost } from '@jh/shared';
+import { addDays, localDay, type JobDetail, type LookView, type OtherPost } from '@jh/shared';
+import { dayLabel } from '@/lib/follow-up';
 import { server } from '../../test/setup';
 import { detail, openActions, openTab, testQueryClient } from '../../test/fixtures';
 import { DetailSheet } from './DetailSheet';
@@ -103,7 +104,7 @@ const ROWS: Row[] = [
   {
     name: 'in a stage', d: detail(1, { status: 'screening' }),
     wide: ['Stage: Screening. Change', 'Open post'], narrow: ['Stage: Screening. Change', 'Open post'], main: null,
-    menu: ['Ask about this job', 'Set follow-up', 'Snooze', ...RUNS, 'Same job as another...', 'Archive'],
+    menu: ['Ask about this job', 'Snooze', ...RUNS, 'Same job as another...', 'Archive'], // the line is the button (backlog 65): no entry here
   },
   {
     name: 'snoozed', d: detail(1, { status: 'snoozed', snoozedFrom: 'applied', snoozeUntil: '2099-01-01T10:00:00Z' }),
@@ -328,7 +329,16 @@ const focused = (el: () => Element) => waitFor(() => expect(document.activeEleme
 const menuItem = async (opener: HTMLElement, name: string | RegExp) => { press(opener); fireEvent.click(await screen.findByRole('menuitem', { name })); };
 /** The "..." menu's follow-up entry, then the choice in it. */
 const FOLLOW_ENTRY = /^(Set follow-up|Follow up )/;
-const followItem = async (name: string | RegExp) => { await menuItem(named(/^More actions/), FOLLOW_ENTRY); fireEvent.click(screen.getByRole('menuitem', { name })); };
+// Backlog 65: the menu opens from the line under the facts when that is the button, else from the "..." entry as today.
+const followFrom = async () => {
+  const b = screen.queryByRole('button', { name: /^(Set a follow-up|Follow up on |Follow-up )/ });
+  if (b) { press(b); fireEvent.click(b); return b; }
+  // Taken before the menu opens: while it is open the "..." is outside it and no longer an accessible button.
+  const more = named(/^More actions/);
+  fireEvent.click(within(await openActions()).getByRole('menuitem', { name: FOLLOW_ENTRY }));
+  return more;
+};
+const followItem = async (name: string | RegExp) => { await followFrom(); fireEvent.click(screen.getByRole('menuitem', { name })); };
 
 describe('focus moves only for a control that went away while it had it', () => {
   it('a refetch after the user left the bar moves nothing', async () => {
@@ -359,14 +369,14 @@ describe('focus moves only for a control that went away while it had it', () => 
     await focused(() => named(/^More actions/));
   });
 
-  it('Undo of a follow-up puts the day and the reason back, and focus on the heading', async () => {
+  it('Undo of a follow-up puts the day and the reason back, and focus on the line button', async () => {
     await serve(detail(1, { followUpOn: '2099-01-02', followUpReason: 'ask Sam' }));
     await followItem('No follow-up');
     await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalled());
     act(() => panel().focus());
     await undoToast();
     await waitFor(() => expect(calls.at(-1)!.body).toEqual({ followUpOn: '2099-01-02', followUpReason: 'ask Sam', from: 'ingested' }));
-    await focused(() => screen.getByRole('heading', { level: 2 }));
+    await focused(() => screen.getByRole('button', { name: /^Follow up on |^Follow-up / }));
   });
 
   it('a follow-up date picked in the dialog says so, with an Undo to the old one', async () => {
@@ -530,7 +540,7 @@ describe('what the bar offers', () => {
     expect(Object.keys(await menuTree()).filter((n) => /Set follow-up|^Follow up/.test(n))).toEqual([]);
   });
 
-  it.each([['to decide', 'wide', detail(1)], ['in a stage', 'narrow', detail(1, { status: 'screening' })]] as const)('%s (%s): no follow-up button on the bar; "..." has Pick a date, with the date and the words', async (_n, size, d) => {
+  it.each([['to decide', 'wide', detail(1)], ['in a stage', 'narrow', detail(1, { status: 'screening' })]] as const)('%s (%s): the bar holds no follow-up button; the menu (the line when that is the button) has Pick a date, with the date and the words', async (_n, size, d) => {
     phone(size === 'narrow');
     await mount(d);
     expect(controls().map(nameOf).filter((n) => /follow[- ]up/i.test(n))).toEqual([]);
@@ -888,5 +898,110 @@ describe('several look-alikes: one answer for all of them', () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('The list changed.'));
     expect(toast).not.toHaveBeenCalled();
     expect(within(bar()).getByRole('button', { name: 'Different from all 4' })).toBeTruthy();
+  });
+});
+
+// Backlog 65: the line under the facts is the button that opens the follow-up menu, and "..." holds no follow-up entry while it is.
+describe('the follow-up line is the button', () => {
+  // The day as spoken, e.g. "Sat, Jan 2": a future day, so no job of these is due and none is in the Follow up list by date.
+  const DAY = '2099-01-02';
+  const on = dayLabel(DAY);
+  const LINE = /^(Set a follow-up|Follow up on |Follow-up )/;
+  const lineButton = () => screen.getByRole('button', { name: LINE });
+  const noLineButton = () => expect(screen.queryByRole('button', { name: LINE })).toBeNull();
+  const followEntries = async () => Object.keys(await menuTree()).filter((n) => /Set follow-up|^Follow up/.test(n));
+  const folded = { job: { ...other, title: 'Engineer', history: [] }, eventId: 6, at: '2026-12-01T00:00:00Z', by: 'app' as const, waiting: false };
+
+  it('in a stage with a day: the button says the day and the reason, and "..." holds no follow-up entry', async () => {
+    await mount(detail(1, { status: 'applied', followUpOn: DAY, followUpReason: 'ask Sam' }));
+    expect(lineButton().getAttribute('aria-label')).toBe(`Follow up on ${on}: ask Sam. Change`);
+    expect(lineButton().textContent).toBe(`Follow up on ${on}: ask Sam`);
+    expect(await followEntries()).toEqual([]);
+  });
+
+  it('in a stage with no day: the button says "Set a follow-up", and "..." holds no follow-up entry', async () => {
+    await mount(detail(1, { status: 'screening' }));
+    expect(lineButton().getAttribute('aria-label')).toBe('Set a follow-up');
+    expect(lineButton().textContent).toBe('Set a follow-up');
+    expect(await followEntries()).toEqual([]);
+  });
+
+  it('to decide with a day: the button says the day, and "..." holds no follow-up entry', async () => {
+    await mount(detail(1, { followUpOn: DAY }));
+    expect(lineButton().getAttribute('aria-label')).toBe(`Follow up on ${on}. Change`);
+    expect(lineButton().textContent).toBe(`Follow up on ${on}`);
+    expect(await followEntries()).toEqual([]);
+  });
+
+  it('to decide with no day: no line at all, and "..." holds "Set follow-up" as today', async () => {
+    await mount(detail(1));
+    noLineButton();
+    expect(await followEntries()).toEqual(['Set follow-up']);
+  });
+
+  it('snoozed with a day: the button says the day, and "..." holds no follow-up entry', async () => {
+    await mount(detail(1, { status: 'snoozed', snoozedFrom: 'applied', snoozeUntil: '2099-01-01T10:00:00Z', followUpOn: DAY }));
+    expect(lineButton().getAttribute('aria-label')).toBe(`Follow up on ${on}. Change`);
+    expect(await followEntries()).toEqual([]);
+  });
+
+  it('snoozed with no day: no line at all, and "..." holds "Set follow-up" as today', async () => {
+    await mount(detail(1, { status: 'snoozed', snoozedFrom: 'applied', snoozeUntil: '2099-01-01T10:00:00Z' }));
+    noLineButton();
+    expect(await followEntries()).toEqual(['Set follow-up']);
+  });
+
+  it('in the Follow up list: the line and "..." are as today, wide and narrow', async () => {
+    const d = detail(1, { status: 'applied', followUpOn: '2000-01-01', followUpReason: 'ask Sam' });
+    await mount(d);
+    expect(screen.getByText('Follow up: ask Sam').closest('button')).toBeNull();
+    noLineButton();
+    expect(await followEntries()).toEqual([]);
+    cleanup();
+    phone(true);
+    await mount(d);
+    expect(screen.getByText('Follow up: ask Sam').closest('button')).toBeNull();
+    expect(await followEntries()).toEqual([`Follow up Jan 1`]);
+  });
+
+  it('a due day outside the Follow up list is the button in the due colour', async () => {
+    // To decide holds a due day: not the Follow up list, so the line is the button, said in the due colour.
+    await mount(detail(1, { followUpOn: addDays(localDay(), -1) }));
+    const b = lineButton();
+    expect(b.textContent).toBe('Follow-up 1 day overdue');
+    expect(b.className).toContain('text-mid');
+    expect(await followEntries()).toEqual([]);
+  });
+
+  it('archived or finished with a day: plain text as today, and "..." clears it', async () => {
+    await mount(detail(1, { status: 'applied', archived: true, followUpOn: DAY, followUpReason: 'ask Sam' }));
+    expect(screen.getByText(`Follow up on ${on}: ask Sam. Not in Follow up while archived.`).closest('button')).toBeNull();
+    noLineButton();
+    expect(Object.keys(await menuTree())).toContain('Clear follow-up');
+    expect(await followEntries()).toEqual([]);
+    cleanup();
+    await mount(detail(1, { status: 'done', outcome: 'Rejected', ended: 'rejected', followUpOn: DAY, followUpReason: 'ask Sam' }));
+    expect(screen.getByText(`Follow up on ${on}: ask Sam. Not in Follow up while finished.`).closest('button')).toBeNull();
+    expect(Object.keys(await menuTree())).toContain('Clear follow-up');
+    expect(await followEntries()).toEqual([]);
+  });
+
+  it('a copy, a folded link and a job being read: as today', async () => {
+    await mount(detail(1, { status: 'initialized', duplicateOf: other, stopped: true, followUpOn: DAY }));
+    expect(screen.getByText(`Follow up on ${on}`).closest('button')).toBeNull();
+    noLineButton();
+    expect(await followEntries()).toEqual(['Follow up Jan 2']);
+    // Folded and being read draw no "..." at all: only what the line holds is checked.
+    cleanup();
+    await mount(detail(1, { status: 'applied', followUpOn: DAY, foldedInto: folded }));
+    noLineButton();
+    expect(screen.queryByText(`Follow up on ${on}`)).toBeNull();
+    // A job being read draws no toolbar at all, so it is rendered without waiting for one.
+    cleanup();
+    server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(detail(1, { status: 'initialized', progress: { step: 2, label: 'Reading the post' }, followUpOn: DAY }))));
+    render(<QueryClientProvider client={testQueryClient()}><DetailSheet id={1} onClose={vi.fn()} /></QueryClientProvider>);
+    await screen.findByText('Reading the post');
+    noLineButton();
+    expect(screen.queryByText(`Follow up on ${on}`)).toBeNull();
   });
 });

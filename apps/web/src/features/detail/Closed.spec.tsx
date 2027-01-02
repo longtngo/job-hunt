@@ -5,7 +5,7 @@ import { toast } from '@/lib/messages';
 import { DAY, type ClosedEntry, type JobDetail } from '@jh/shared';
 import { clock, shortDate } from '@/lib/format';
 import { server } from '../../test/setup';
-import { detail, openActions, openTab, testQueryClient } from '../../test/fixtures';
+import { detail, openFollow, openTab, testQueryClient } from '../../test/fixtures';
 import { DetailSheet } from './DetailSheet';
 import type { Lists } from './ActionBar';
 
@@ -216,7 +216,8 @@ describe('a post that closed while the job was open', () => {
   ])('a follow-up set on a job %s says from where only when it shows in To decide', async (_n, open, from) => {
     server.use(http.patch('*/api/jobs/:id', async ({ request }) => { calls.push({ method: 'PATCH', url: 'jobs/1', body: await request.json() }); return HttpResponse.json({}); }));
     await open();
-    fireEvent.click(within(await openActions()).getByRole('menuitem', { name: 'Set follow-up' }));
+    // Backlog 65: on a stage the line under the facts is the button that opens the menu; elsewhere "⋯" holds the entry.
+    await openFollow();
     fireEvent.click(await screen.findByRole('menuitem', { name: /^In 3 days/ }));
     await waitFor(() => expect(calls).toHaveLength(1));
     expect((calls[0].body as { from?: string }).from).toBe(from);

@@ -1,7 +1,7 @@
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { SAID, toast } from '@/lib/messages';
-import { ChevronLeft, ChevronRight, InfoIcon, XIcon } from 'lucide-react';
+import { BellIcon, ChevronDownIcon, ChevronLeft, ChevronRight, InfoIcon, XIcon } from 'lucide-react';
 import { flushSync } from 'react-dom';
 import { BREAKDOWN_KEYS, copy, daysSince, endedWord, localDay, statusLabel, type BreakdownKey, type Ended, type JobDetail, type JobsData, type LinkResult, type ProfileData, type RejectedEntry, type Status, type YourScoresPatch } from '@jh/shared';
 import { Button } from '@/components/ui/button';
@@ -22,16 +22,17 @@ import { ComparePosts, CopyMark, DuplicateNote, OtherLink, copyMark, lookState, 
 import { SimilarNote } from '@/features/shared/SimilarNote';
 import { dayLabel, dueLabel } from '@/lib/follow-up';
 import { clock, dayOrToday, jobInSentence, linkLabel, shortDate, siteName } from '@/lib/format';
+import { ActionMenu } from './ActionMenu';
 import { focusAfterUndo, focusLost, focusShown } from '@/lib/return-focus';
 import { useCompact } from '@/lib/use-compact';
 import { useUserActive } from '@/lib/use-user-active';
 import { byPointer, refused as showRefused, tooSoon } from '@/lib/too-soon';
 import { cn } from '@/lib/utils';
-import { barPlace, JobTools, PlaceButtons, Toolbar, type Acts, type BarPlace, type BarProps, type Lists } from './ActionBar';
+import { barPlace, followLineButton, JobTools, PlaceButtons, Toolbar, type Acts, type BarPlace, type BarProps, type Lists } from './ActionBar';
 import { CompanyName, type CompanyLink } from '@/features/company/CompanyName';
 import { CompanyHistory } from './CompanyHistory';
 import { FailedSource } from './FailedSource';
-import { FollowUpDialog, useFollowUp } from './FollowUp';
+import { FollowUpDialog, followItems, useFollowUp } from './FollowUp';
 import { MoveNoteLine, useSaveNote, type NoteRequest } from './MoveNote';
 import { moveFailedToast, moveToast, snoozeToast, targetLabel } from './moveToast';
 import { FailureTail } from './RunHistory';
@@ -194,6 +195,27 @@ function PostLineBlock({ line }: { line: NonNullable<JobDetail['postLine']> }) {
       <Quoted from="The job post says:" text={line.quote} of="job post line" ids={ids} rule={c.rule} />
       <div id={ids.notice} className={cn('text-sm font-semibold', c.words)}>{c.notice}</div>
     </div>
+  );
+}
+
+/** The line under the facts as the button that opens the follow-up menu (backlog 65): a line, not a box - no border, muted words, the
+ * hover fill, and its words on the facts' left edge. The bell and the chevron stand on the first line while the words wrap, and the
+ * button is 44 px high for a finger on a phone; the old line's room is taken, so the tabs below it move no further than about 12 px.
+ * `data-typed-past`: focus lands here after a choice, an Undo or the reason box, so the Space or Enter of a sentence typed just before
+ * is not a press on it (the same as the chat's "Keep it"). */
+function FollowLine({ d, text, due, followUp, act }: { d: JobDetail; text: string; due?: boolean; followUp: BarProps['followUp']; act: Acts }) {
+  const name = jobInSentence(d);
+  return (
+    <ActionMenu label={`Follow up with ${name}`} align="start" items={followItems(d, followUp, act.followDialog)}
+      trigger={
+        <Button variant="ghost" data-act="bell" data-follow-line data-typed-past="" aria-label={d.followUpOn ? `${text}. Change` : text}
+          className={cn('-mx-1 -mb-3 h-auto max-w-full items-start justify-start gap-2 rounded-md border-0 bg-transparent px-1 py-2 text-left text-sm font-normal whitespace-normal min-h-9 compact:min-h-11 compact:py-3',
+            due ? 'text-mid' : 'text-muted-foreground')}>
+          <BellIcon aria-hidden className="mt-0.5 size-4 shrink-0" />
+          <span className="min-w-0 wrap-anywhere">{text}</span>
+          <ChevronDownIcon aria-hidden className="mt-0.5 size-4 shrink-0" />
+        </Button>
+      } />
   );
 }
 
@@ -668,6 +690,7 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
     : <Button variant="ghost" className="size-9" aria-label="Close" title="Close" onClick={() => onClose()}><XIcon /></Button>;
   const toolbar = `Actions for ${jobInSentence(d)}`;
   const line = followLine(d, place, today);
+  const isLine = followLineButton(d, place);
   // A job that may be a copy and has no score shows how sure the AI is in its place.
   const copyTile = d.duplicateOf && (d.stopped || d.moved) && d.score == null && !d.matching ? copyMark(d) : null;
   // A possible copy with no score has no tile once answered Same, or while its look-alikes are checked.
@@ -730,7 +753,9 @@ export function JobView({ d: read, closedUnder, toDecide, lists = { rejected: []
                 </button>
               )}
             </p>
-            {!folded && line && <p className={cn('mt-1 wrap-anywhere', line.due ? 'text-mid' : 'text-muted-foreground')}>{line.text}</p>}
+            {!folded && (isLine
+              ? <FollowLine d={d} text={line?.text ?? 'Set a follow-up'} due={line?.due} followUp={bar.followUp} act={act} />
+              : line && <p className={cn('mt-1 wrap-anywhere', line.due ? 'text-mid' : 'text-muted-foreground')}>{line.text}</p>)}
             {!folded && <MoveNoteLine d={d} onNote={onNote} />}
           </>
         )}

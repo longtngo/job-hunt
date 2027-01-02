@@ -66,9 +66,11 @@ const BOXES: [string, 'applied' | undefined, (page: Page, press: Press) => Promi
     await page.keyboard.type('too junior', { delay: 40 });
   }],
   ['a follow-up reason', 'applied', async (page, press) => {
-    await expect(jobBox(page).getByRole('button', { name: /^More actions/ })).toBeVisible(WAIT);
-    await press(jobBox(page).getByRole('button', { name: /^More actions/ }));
-    await press(page.getByRole('menuitem', { name: /^(Set follow-up|Follow up )/ }));
+    // Backlog 65: a job marked applied gets a day, and a job with a day opens its follow-up menu from the line under the facts, so
+    // "..." holds no such entry. Marking it applied is what the seed does.
+    const line = jobBox(page).locator('[data-follow-line]');
+    await expect(line).toBeVisible(WAIT);
+    await press(line);
     await press(page.getByRole('menuitem', { name: /the reason|a reason/ }));
     await press(page.getByRole('textbox', { name: 'What to follow up on (optional)' }));
     await page.keyboard.type(' soon', { delay: 40 });

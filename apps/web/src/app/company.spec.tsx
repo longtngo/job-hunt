@@ -4,7 +4,7 @@ import { http, HttpResponse } from 'msw';
 import { EMPTY_TRACE, type CompanyInfo, type JobSummary } from '@jh/shared';
 import { toast } from '@/lib/messages';
 import { server } from '../test/setup';
-import { company, detail, job, testQueryClient } from '../test/fixtures';
+import { company, detail, job, openFollow, testQueryClient } from '../test/fixtures';
 import App from './app';
 
 // A company's page: its jobs in the list's place, and the way in and out of it, with jsdom's own history (entries, go, popstate).
@@ -1211,8 +1211,8 @@ describe('the open job\'s row, and the focus', () => {
     start('?company=nvidia&job=11');
     await shows(11);
     await wait(); // as act_: a press on a job just drawn is not taken
-    fireEvent.keyDown(within(pane()).getByRole('button', { name: /^More actions/ }), { key: 'Enter' });
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Set follow-up' }));
+    // Backlog 65: the line under the facts is the button when that is where the menu opens; else its entry in "⋯".
+    await openFollow();
     fireEvent.click(await screen.findByRole('menuitem', { name: /^In 3 days/ }));
     const undo = await screen.findByRole('button', { name: 'Undo' });
     await open(12);

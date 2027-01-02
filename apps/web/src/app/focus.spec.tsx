@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { http, HttpResponse } from 'msw';
 import type { JobSummary } from '@jh/shared';
 import { server } from '../test/setup';
-import { detail, job, testQueryClient, openActions } from '../test/fixtures';
+import { detail, job, testQueryClient, openActions, openFollow } from '../test/fixtures';
 import App from './app';
 
 // Focus after a panel, dialog or row control goes away: back to what opened it, else a neighbour, never <body>.
@@ -72,15 +72,16 @@ describe('focus return', () => {
     await waitFor(() => expect(focused()).toBe(screen.getByRole('heading', { name: 'Every job has a decision' })));
   });
 
-  it('No follow-up from the "..." menu: focus goes back to its button', async () => {
+  it('No follow-up from the line: focus goes back to the line button', async () => {
     jobs = [job(1, { company: 'Acme', status: 'applied', followUpOn: '2099-12-01' })];
     details[1] = detail(1, jobs[0]);
     renderApp();
     fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Board' }), { button: 0 });
     fireEvent.click(await screen.findByText('Acme'));
-    fireEvent.click(within(await openActions()).getByRole('menuitem', { name: /^Follow up / }));
+    // Backlog 65: a job with a day opens its follow-up menu from the line under the facts; else its entry in "⋯".
+    await openFollow();
     fireEvent.click(screen.getByRole('menuitem', { name: 'No follow-up' }));
-    await waitFor(() => expect(focused()).toBe(screen.getByRole('button', { name: /^More actions/ })));
+    await waitFor(() => expect(focused()?.hasAttribute('data-follow-line')).toBe(true));
   });
 
   it('a finished job\'s Clear follow-up, in the menu: focus goes back to the menu\'s button', async () => {

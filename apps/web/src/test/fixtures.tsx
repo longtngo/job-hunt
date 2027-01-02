@@ -79,6 +79,16 @@ export const openActions = async (): Promise<HTMLElement> => {
   return screen.findByRole('menu');
 };
 
+/** Opens the follow-up menu: the line under the facts when that is the button (backlog 65), else its entry in `⋯`. The page draws the
+ * line once the job is read, so the bar is waited for first: whichever of the two holds the menu is taken then. */
+export const openFollow = async () => {
+  const more = await screen.findByRole('button', { name: /^More actions/ });
+  const line = document.querySelector<HTMLElement>('[data-follow-line]');
+  if (line) { fireEvent.pointerDown(line, { button: 0, ctrlKey: false }); fireEvent.click(line); return; }
+  fireEvent.pointerDown(more, { button: 0, ctrlKey: false });
+  fireEvent.click(await screen.findByRole('menuitem', { name: /^(Set follow-up|Follow up )/ }));
+};
+
 /** Shows a tab of the job's view (Radix selects a tab on mousedown, not click). */
 export const openTab = async (name: string | RegExp) => fireEvent.mouseDown(await screen.findByRole('tab', { name }), { button: 0, ctrlKey: false });
 

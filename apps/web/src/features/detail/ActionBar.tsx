@@ -244,6 +244,15 @@ export function PlaceButtons(p: BarProps) {
   }
 }
 
+/** Where the line under the facts is the button that opens the follow-up menu (backlog 65), and so "..." holds no follow-up entry.
+ * Never on the Follow up list (its own buttons hold it), never on a job that is not yours yet (being read, folded, a copy), never
+ * archived or finished. On the stages it is there with or without a day; elsewhere only once a day is set, where today "..." offers it. */
+export function followLineButton(d: JobDetail, place: BarPlace): boolean {
+  if (d.archived || place === 'follow' || place === 'none' || place === 'folded' || place === 'copy') return false;
+  if (place === 'stage') return true;
+  return d.status !== 'done' && !!d.followUpOn;
+}
+
 /** The menu's entries: everything the buttons of this place (at this width) do not have. */
 export function moreItems(p: BarProps, removed: ReturnType<typeof useRemoved>): Item[] {
   const { d, place, compact, act, followUp, runs } = p;
@@ -253,7 +262,7 @@ export function moreItems(p: BarProps, removed: ReturnType<typeof useRemoved>): 
   if (post) items.push({ label: 'Open post', href: post.href, title: post.label });
   items.push({ label: 'Ask about this job', key: 'C', onSelect: act.ask });
   const hasFollow = !d.archived && place === 'follow' && !compact;
-  if (!hasFollow) {
+  if (!hasFollow && !followLineButton(d, place)) {
     // Up next leaves out Done and archived jobs, so there a date the job already has can only be cleared.
     if (d.status !== 'done' && !d.archived) items.push({ label: d.followUpOn ? `Follow up ${dayLabel(d.followUpOn, false)}` : 'Set follow-up', sub: followItems(d, followUp, act.followDialog) });
     else if (d.followUpOn) items.push({ label: 'Clear follow-up', onSelect: () => followUp.save(null) });

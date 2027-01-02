@@ -60,7 +60,15 @@ export function useFollowUp(d: FollowJob, fromRow = false) {
         // Focus goes to this job's own heading or row. With another job on screen and no row of this one, it stays where it is.
         const own = () => !fromRow && !!document.querySelector(`[data-job-view="${d.id}"]`);
         const at = () => panel()?.querySelector<HTMLElement>(`article[data-job-id="${d.id}"]`) ?? null;
-        focusAfterUndo(() => (own() ? jobControl() : null) ?? at(), back, jobPanel);
+        // The line button when there (backlog 65): it is the control this undo puts the day back on. The day is stored before the page
+        // draws the button, so one that is coming is waited for (a few tries; the page draws within one, measured). A job that draws no
+        // button takes the heading, as today.
+        let missed = 0;
+        focusAfterUndo(() => {
+          if (!own()) return at();
+          const b = document.querySelector<HTMLElement>(`[data-job-view="${d.id}"] [data-follow-line]`);
+          return b ?? (missed++ < 6 ? null : jobControl());
+        }, back, jobPanel);
         return back;
       };
       // The words the app itself put there ("I applied") are none of the person's.
@@ -135,7 +143,7 @@ export function FollowUpDialog({ d, focus, onSave, onClose, onCloseAutoFocus }: 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       {/* Saved by Enter: to the heading, so words typed on press no button. Left without saving: back where the person was. */}
-      <DialogContent aria-describedby={undefined} onCloseAutoFocus={(e) => { if (!saved.current) return onCloseAutoFocus?.(e); e.preventDefault(); focusShown(); }} onOpenAutoFocus={(e) => { e.preventDefault(); (e.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>(focus === 'reason' ? '[data-follow-text]' : 'input[type="date"]')?.focus(); }}>
+      <DialogContent aria-describedby={undefined} onCloseAutoFocus={(e) => { if (!saved.current) return onCloseAutoFocus?.(e); e.preventDefault(); /* Back to the line button when there (backlog 65), else the heading: words typed on press no button. */ const at = document.querySelector<HTMLElement>(`[data-job-view="${d.id}"] [data-follow-line]`); if (at) at.focus({ preventScroll: true }); else focusShown(); }} onOpenAutoFocus={(e) => { e.preventDefault(); (e.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>(focus === 'reason' ? '[data-follow-text]' : 'input[type="date"]')?.focus(); }}>
         <DialogHeader><DialogTitle>Follow up with {jobInSentence(d)}</DialogTitle></DialogHeader>
         <form noValidate className="grid gap-4" onSubmit={(e) => { e.preventDefault(); send(); }}>
           <div className="grid justify-items-start gap-1.5">

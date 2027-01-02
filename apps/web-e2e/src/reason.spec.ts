@@ -377,8 +377,11 @@ const due = async (request: APIRequestContext, company: string, reason?: string)
 };
 const inWeek = (page: Page) => jobBox(page).getByRole('button', { name: /^Follow up in 1 ?w/ });
 const words = (page: Page) => box(page, 'Follow-up reason');
-/** The follow-up menu: the chevron of a due follow-up's bar, else its entry in "...". */
+/** The follow-up menu: the line under the facts when that is the button (backlog 65), else the chevron of a due follow-up's bar,
+ * else its entry in "...". */
 const followMenu = async (page: Page) => {
+  const line = jobBox(page).locator('[data-follow-line]');
+  if (await line.count()) { await line.click(); return; }
   const opener = jobBox(page).locator('button[aria-label="Follow up at another time"], button[data-act="more"]').first();
   const more = (await opener.getAttribute('data-act')) === 'more';
   await opener.click();
@@ -413,8 +416,9 @@ test.describe('a follow-up, at 1440', () => {
     await typeOn(page);
     expect(await follow(request, a)).toBe(`${on}|ask for the salary band`);
     await expect(jobBox(page).getByText(/Follow up on .*: ask for the salary band/)).toBeVisible();
-    await jobBox(page).getByRole('button', { name: /^More actions/ }).click();
-    await expect(page.getByRole('menuitem', { name: /^Follow up / })).toBeVisible();
+    // Backlog 65: a job in a stage with a day opens its follow-up menu from the line under the facts, so "..." holds no such entry.
+    await jobBox(page).locator('[data-follow-line]').click();
+    await expect(page.getByRole('menuitem', { name: 'Change the reason' })).toBeVisible();
     await page.keyboard.press('Escape');
     // The row in Follow up lists it once the day has come.
     expect((await request.patch(`/api/jobs/${a}`, { headers: H, data: { followUpOn: '2026-01-05' } })).ok()).toBe(true);

@@ -2062,7 +2062,26 @@ describe('DetailSheet', () => {
     });
     afterEach(() => vi.useRealTimers());
     const patches = () => calls.filter((c) => c.url === '/api/jobs/1').map((c) => c.body);
-    const followMenu = async () => fireEvent.click(within(await openActions()).getByRole('menuitem', { name: /^(Set follow-up|Follow up )/ }));
+    // Backlog 65: where the line under the facts is the button, the menu opens from it; elsewhere it stays behind "...".
+    const LINE = /^(Set a follow-up|Follow up on |Follow-up )/;
+    const line = () => screen.getByRole('button', { name: LINE });
+    // A page whose query client is held: a test refetches it after a write, as the real page does on a focus or a list read.
+    const openLive = async (d: JobDetail) => {
+      serve(d);
+      const qc = testQueryClient();
+      render(<QueryClientProvider client={qc}><DetailSheet id={d.id} onClose={vi.fn()} /></QueryClientProvider>);
+      await screen.findByRole('button', { name: 'Close' });
+      return qc;
+    };
+    const show = async (d: JobDetail, qc: ReturnType<typeof testQueryClient>) => {
+      server.use(http.get('*/api/jobs/:id', () => HttpResponse.json(d)));
+      await act(async () => { await qc.invalidateQueries({ queryKey: ['job', 1] }); });
+    };
+    const followMenu = async () => {
+      const b = screen.queryByRole('button', { name: LINE });
+      if (b) { press(b); fireEvent.click(b); }
+      else fireEvent.click(within(await openActions()).getByRole('menuitem', { name: /^(Set follow-up|Follow up )/ }));
+    };
     const item = async (name: string | RegExp) => { await followMenu(); fireEvent.click(screen.getByRole('menuitem', { name })); };
     const box = () => screen.getByRole('dialog', { name: /^Follow up with/ });
     const row = () => within(box());
@@ -2090,10 +2109,11 @@ describe('DetailSheet', () => {
 
     it('with a date: the menu and the heading say it; one Save writes the date and the reason together; No follow-up takes both', async () => {
       await open(detail(1, { status: 'applied', followUpOn: '2026-12-01', followUpReason: 'No reply yet?' }));
-      const more = await openActions();
-      expect(within(more).getByRole('menuitem', { name: 'Follow up Dec 1' })).toBeTruthy();
-      fireEvent.keyDown(more, { key: 'Escape' });
+      // The day is on the line button's name, not behind "...": no follow-up entry is there while the button holds it.
+      expect(line().getAttribute('aria-label')).toBe('Follow up on Tue, Dec 1: No reply yet?. Change');
       expect(screen.getByText('Follow up on Tue, Dec 1: No reply yet?')).toBeTruthy();
+      expect(within(await openActions()).queryByRole('menuitem', { name: /^(Set follow-up|Follow up )/ })).toBeNull();
+      fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
       await item('Change the reason');
       const reason = (await screen.findByLabelText('What to follow up on (optional)')) as HTMLInputElement;
       expect([reason.value, reason.maxLength, document.activeElement === reason]).toEqual(['No reply yet?', 120, true]);
@@ -2109,8 +2129,8 @@ describe('DetailSheet', () => {
       fireEvent.click(row().getByRole('button', { name: 'Save' }));
       expect(saveTaken).toHaveBeenCalledTimes(1);
       await waitFor(() => expect(screen.queryByRole('dialog', { name: /^Follow up with/ })).toBeNull());
-      // Saved: to the heading, so words typed on press no button.
-      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { level: 2 })));
+      // Saved: back to the line button, which says the day just saved.
+      await waitFor(() => expect(document.activeElement).toBe(line()));
       await item('No follow-up');
       await waitFor(() => expect(patches()).toEqual([{ followUpOn: '2027-01-15', followUpReason: 'Ask about the team' }, { followUpOn: null }]));
     });
@@ -2190,6 +2210,68 @@ describe('DetailSheet', () => {
       await stageMenu();
       fireEvent.click(screen.getByRole('menuitem', { name: 'Applied' }));
       await waitFor(() => expect(calls).toEqual([{ method: 'PATCH', url: '/api/jobs/1/status', body: { status: 'applied', from: 'screening', today: '2026-11-28' } }]));
+    });
+
+    it('the line button opens the menu: a quick day saves at once, and a second one goes too', async () => {
+      await open(detail(1, { status: 'applied' }));
+      expect(line().getAttribute('aria-label')).toBe('Set a follow-up');
+      press(line()); fireEvent.click(screen.getByRole('menuitem', { name: /^In 1 week/ }));
+      await waitFor(() => expect(patches()).toEqual([{ followUpOn: '2026-12-05' }]));
+      await settle(360); // the second press is not a double press of the first
+      press(line()); fireEvent.click(screen.getByRole('menuitem', { name: /^In 3 days/ }));
+      await waitFor(() => expect(patches()).toEqual([{ followUpOn: '2026-12-05' }, { followUpOn: '2026-12-01' }]));
+      await waitFor(() => expect(vi.mocked(toast)).toHaveBeenCalledTimes(2));
+    });
+
+    it('no day to a day and back by Undo, with the focus on the line button', async () => {
+      const qc = await openLive(detail(1, { status: 'applied' }));
+      press(line()); fireEvent.click(screen.getByRole('menuitem', { name: /^In 1 week/ }));
+      await waitFor(() => expect(patches()).toEqual([{ followUpOn: '2026-12-05' }]));
+      await show(detail(1, { status: 'applied', followUpOn: '2026-12-05' }), qc); // the day is stored: the page says it
+      await waitFor(() => expect(line().getAttribute('aria-label')).toBe('Follow up on Sat, Dec 5. Change'));
+      act(() => { (vi.mocked(toast).mock.calls.at(-1)![1] as { undo: { run: () => unknown } }).undo.run(); });
+      await waitFor(() => expect(patches().at(-1)).toEqual({ followUpOn: null }));
+      await show(detail(1, { status: 'applied' }), qc);
+      await waitFor(() => expect(line().getAttribute('aria-label')).toBe('Set a follow-up'));
+      await waitFor(() => expect(document.activeElement).toBe(line()));
+    });
+
+    it('"No follow-up" leaves "Set a follow-up", with the focus on it', async () => {
+      const qc = await openLive(detail(1, { status: 'applied', followUpOn: '2026-12-01', followUpReason: 'No reply yet?' }));
+      press(line()); fireEvent.click(screen.getByRole('menuitem', { name: 'No follow-up' }));
+      await waitFor(() => expect(patches()).toEqual([{ followUpOn: null }]));
+      await show(detail(1, { status: 'applied' }), qc);
+      await waitFor(() => expect(line().getAttribute('aria-label')).toBe('Set a follow-up'));
+      await waitFor(() => expect(document.activeElement).toBe(line()));
+    });
+
+    it('the reason goes through the box, and the line button says it', async () => {
+      const qc = await openLive(detail(1, { status: 'applied', followUpOn: '2026-12-01' }));
+      press(line()); fireEvent.click(screen.getByRole('menuitem', { name: 'Pick a date…' }));
+      await screen.findByRole('dialog', { name: /^Follow up with/ });
+      fireEvent.change(field().date, { target: { value: '2027-01-15' } });
+      fireEvent.change(field().reason, { target: { value: 'Ask about the team' } });
+      fireEvent.click(row().getByRole('button', { name: 'Save' }));
+      await shut();
+      await waitFor(() => expect(patches()).toEqual([{ followUpOn: '2027-01-15', followUpReason: 'Ask about the team' }]));
+      await show(detail(1, { status: 'applied', followUpOn: '2027-01-15', followUpReason: 'Ask about the team' }), qc);
+      await waitFor(() => expect(line().getAttribute('aria-label')).toBe('Follow up on Fri, Jan 15: Ask about the team. Change'));
+      await waitFor(() => expect(document.activeElement).toBe(line()));
+    });
+
+    it('a save refused keeps the box and its words, and the line is untouched', async () => {
+      await open(detail(1, { status: 'applied', followUpOn: '2026-12-01' }));
+      const said = line().textContent; // read before the box opens: the page behind it is hidden from the accessibility tree
+      server.use(http.patch('*/api/jobs/1', () => new HttpResponse('', { status: 502 })));
+      press(line()); fireEvent.click(screen.getByRole('menuitem', { name: 'Pick a date…' }));
+      await screen.findByRole('dialog', { name: /^Follow up with/ });
+      fireEvent.change(field().date, { target: { value: '2026-12-15' } });
+      fireEvent.change(field().reason, { target: { value: 'Call Priya' } });
+      submit();
+      await settle(50);
+      expect([field().date.value, field().reason.value]).toEqual(['2026-12-15', 'Call Priya']);
+      // The dialog is open, so the page behind it is hidden from the accessibility tree: the line is read off the element.
+      expect(document.querySelector('[data-follow-line]')!.textContent).toBe(said);
     });
   });
 

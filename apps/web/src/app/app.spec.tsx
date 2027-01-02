@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { detail, noLearning, openProfileMenu, skillsData, testQueryClient } from '../test/fixtures';
+import { detail, noLearning, openFollow, openProfileMenu, skillsData, testQueryClient } from '../test/fixtures';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { copy, localDay, type JobSummary } from '@jh/shared';
@@ -1570,9 +1570,8 @@ describe('App shell', () => {
       return stored;
     };
     const inAWeek = async () => {
-      const more = within(bar(2)).getByRole('button', { name: /^More actions/ });
-      fireEvent.pointerDown(more, { button: 0, ctrlKey: false });
-      fireEvent.click(await screen.findByRole('menuitem', { name: /^(Set follow-up$|Follow up )/ }));
+      // Backlog 65: a job with a day opens its follow-up menu from the line under the facts; without one, "⋯" holds the entry.
+      await openFollow();
       fireEvent.click(await screen.findByRole('menuitem', { name: /^In 1 week/ }));
     };
 

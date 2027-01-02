@@ -138,15 +138,21 @@ let typed = 0;
 /** Where the keys are the person's words. (A select and a select's button are none.) */
 const textBox = (t: Element | null) => typing(t) && !t!.matches('select, button');
 
+// Focus landed on a control that acts while the person was still typing: the Space or Enter of their sentence does not press it.
+// Heard on the way down, before the control's own keys: a menu's trigger opens on its keydown, and a rule heard after that is too late.
+function past(e: KeyboardEvent) {
+  if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+  if ((e.key !== ' ' && e.key !== 'Enter') || Date.now() - typed >= 1500) return;
+  if (!(e.target instanceof Element) || !e.target.closest('[data-typed-past]')) return;
+  typed = Date.now();
+  e.preventDefault();
+  e.stopPropagation();
+}
+
 function handle(e: KeyboardEvent, qc: QueryClient) {
   if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
   const t = e.target instanceof Element ? e.target : null;
   const k = e.key.toLowerCase();
-  // Focus landed on a button that acts while the person was still typing: the Space or Enter of their sentence does not press it.
-  if ((k === ' ' || k === 'enter') && Date.now() - typed < 1500 && t?.closest('[data-typed-past]')) {
-    typed = Date.now();
-    return e.preventDefault();
-  }
   // A text box and a picked-up card keep their keys.
   if (textBox(t) || document.querySelector('[data-held]')) return;
   // With a chat on screen every character is its question's. Else what follows typing does nothing until a pause: a box that Enter closed, a
@@ -243,7 +249,7 @@ export function Shortcuts() {
       handle(e, qc);
     };
     window.addEventListener('keydown', close);
-    const heard = [['keydown', left, true], ['pointerup', left, true], ['click', left, true], ['keydown', stamp, true], ['paste', stamp, true], ['input', stamp, true], ['focusin', stamp, true], ['focusout', gone, true], ['keydown', whose, true], ['keydown', trigger, true], ['keydown', key, false], [SAVED, saved, false]] as const;
+    const heard = [['keydown', left, true], ['pointerup', left, true], ['click', left, true], ['keydown', stamp, true], ['paste', stamp, true], ['input', stamp, true], ['focusin', stamp, true], ['focusout', gone, true], ['keydown', whose, true], ['keydown', trigger, true], ['keydown', past, true], ['keydown', key, false], [SAVED, saved, false]] as const;
     for (const h of heard) document.addEventListener(...(h as [string, EventListener, boolean]));
     return () => {
       openList = () => undefined;
