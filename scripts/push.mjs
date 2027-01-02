@@ -26,6 +26,9 @@ class Refused extends Error {}
 const NAMED = new Set(['Microsoft', // the vendor in the names of certifications
   'BambooHR']); // a site whose forms the extension fills
 
+/** What half of all posts and forms say in the same words, so it tells nothing of any of them. Add one only when it is in posts of several employers. */
+const PLAIN = ['be authorized to work in the us without', 'be authorized to work in the u s without', 'authorized to work in the us for any employer', 'authorized to work in the u s for any employer'].map((t) => ` ${t} `);
+
 /** What looks private by its form alone. `ok`: made up or public by design, each with its reason. */
 const FORMS = [
   { what: 'a home folder', find: /(?:\/|\\+)(?:home|Users)(?:\/|\\+)([A-Za-z][\w.-]*)/g,
@@ -137,6 +140,8 @@ const SHORT = { profile: ['apply_json'], saved_answers: ['answer'], career: ['ca
 const MINE = /^(profile|career|resumes|resume_drafts|sent_resumes|rounds|skill_list)\.|^(saved_answers\.answer|jobs\.(notes|url|follow_up_reason)|rating_events\.note|search_hits\.title|job_posts\.title)$/;
 /** Columns that hold a form as it was sent: what the user answered is theirs, the questions are the employer's. */
 const FORM = /^(apply_runs\.fields_json|sent_forms\.form_json)$/;
+/** The words of a form's questions: anyone who opens the form reads them, and a rule about a question is tested with its words. */
+const asked = (rows) => rows.filter(({ table, column }) => FORM.test(`${table}.${column}`)).flatMap(({ v }) => [...leaves(v)].filter(([, key]) => key === 'label').map(([text]) => ` ${wordsOf(text).map((x) => x.w).join(' ')} `));
 /** Columns that must hold something, or the word list cannot be right and nothing is pushed. */
 const NEEDED = [['profile', 'resume_text'], ['profile', 'apply_json'], ['career', 'career_json'], ['saved_answers', 'answer'], ['jobs', 'url'], ['runs', 'output_json']];
 
@@ -164,6 +169,7 @@ export function live(home = homedir()) {
   const secrets = existsSync(join(home, '.secrets')) ? [...readFileSync(join(home, '.secrets'), 'utf8').matchAll(/=\s*["']?([^\s"'#]{12,})/g)].map((m) => m[1]) : [];
   const apply = JSON.parse(rows.find((r) => r.table === 'profile' && r.column === 'apply_json').v);
   return {
+    asked: asked(rows),
     user: userInfo().username,
     companies: new Set(rows.flatMap(({ table, column, v }) => (['search_hits.company', 'jobs.client_override'].includes(`${table}.${column}`) ? [v] : table === 'runs' && column === 'output_json' ? [companyIn(v)] : [])).filter((v) => v?.length >= 4 && !NAMED.has(v)).map((v) => wordsOf(v, false).map((x) => x.w).join(' '))),
     exact: [...[apply.email, apply.phone?.replace(/\D/g, '').slice(-10)].map((v) => [v, "the user's email or phone"]), ...secrets.map((v) => [v, 'a key from ~/.secrets']), ...machines.flatMap((m) => m.TailscaleIPs ?? []).map((v) => [v, 'a tailnet address'])].filter(([v]) => v),
@@ -267,18 +273,19 @@ export function scan(parts, mine, open) {
       all.get(key).push([doc, words[i].at, words[i + n - 1].at]);
     }
   }
-  const match = (n, words, from) => {
+  const inside = (texts, words) => texts.some((t) => t.includes(` ${words} `));
+  const match = (n, words, from, own) => {
     for (let i = 0; i + n <= words.length; i++) {
       let key = '';
       for (let j = i; j < i + n && key !== null; j++) key = ids.has(words[j]) ? `${key}${ids.get(words[j])} ` : null;
       const places = key && grams.get(n).get(key);
       if (!places) continue;
       const text = words.slice(i, i + n).join(' ');
-      if (!open.run(text)) for (const p of places) hit(...p, from, text);
+      if (!open.run(text) && !inside(PLAIN, text) && (own || !inside(mine.asked, text))) for (const p of places) hit(...p, from, text);
     }
   };
-  for (const s of shorts) match(s.words.length, s.words, s.from);
-  for (const t of mine.texts) { const words = wordsOf(t.text).map((x) => x.w); if (words.length >= t.run) match(t.run, words, t.from); }
+  for (const s of shorts) match(s.words.length, s.words, s.from, true);
+  for (const t of mine.texts) { const words = wordsOf(t.text).map((x) => x.w); if (words.length >= t.run) match(t.run, words, t.from, t.run === OWN); }
   return [...found.values()];
 }
 /** Whether a short value says something by itself: "Yes", "2024" and "New York" do not. */

@@ -32,8 +32,10 @@ function home({ resume = RESUME, tailscale = true, db = true } = {}) {
     put('saved_answers', 'Because "slow" queues\nare what I like fixing');
     put('jobs', 'https://jobs.quillboard.com/acme/' + '99812');
     put('runs', JSON.stringify({ companyName: 'Zorblat' }));
+    put('runs', JSON.stringify({ said: 'It asks how many years have you run a harbour crane at night' }));
+    put('runs', JSON.stringify({ said: 'A crane may be authorized to work in the US without the harbour office helping you' }));
     put('runs', JSON.stringify({ companyName: 'Quand' + 'rix' }));
-    put('sent_forms', JSON.stringify({ answers: [{ label: 'Where did you hear about us', value: 'from Dana Whitlock' }, { label: 'Why', value: 'the harbour office asked me to come back' }] }));
+    put('sent_forms', JSON.stringify({ answers: [{ label: 'Where did you hear about us', value: 'from Dana Whitlock' }, { label: 'Why', value: 'the harbour office asked me to come back' }, { label: 'How many years have you run a harbour crane at night?', value: 'nine' }, { label: 'Is this right: led the move of nine billing services?', value: 'yes' }] }));
     d.close();
   }
   return { ...BARE, HOME: dir, PATH: `${join(dir, 'bin')}:${process.env.PATH}` };
@@ -188,6 +190,24 @@ test('a file name that main has is public: the file can be changed, and its new 
   assert.equal(second.status, 0, second.stderr);
   commit({ [name]: `two\n${RESUME}\n` });
   assert.equal(push(['work']).status, 2);
+});
+
+test("a form's question may be written, also where the AI repeated it; what the user wrote may not, also where a question repeats it", () => {
+  const { commit, push } = clone();
+  commit({ 'rule.txt': 'How many years have you run a harbour crane at night?\n' });
+  const ok = push(['work']);
+  assert.equal(ok.status, 0, ok.stderr);
+  // Said by half of all posts: no finding, until the words around it are one post's.
+  commit({ 'rule.txt': 'Will you be authorized to work in the US without help?\n' });
+  assert.equal(push(['work']).status, 0);
+  commit({ 'rule.txt': 'to work in the US without the harbour office\n' });
+  assert.match(push(['work']).stderr, /rule\.txt:1 .*: text of runs\.output_json/);
+  commit({ 'rule.txt': 'led the move of nine billing services\n' });
+  const no = push(['work']);
+  assert.equal(no.status, 2);
+  assert.match(no.stderr, /rule\.txt:1 .*: text of profile\.resume_text/);
+  commit({ 'rule.txt': 'the harbour office asked me to come back\n' });
+  assert.match(push(['work']).stderr, /rule\.txt:1 .*: text of sent_forms\.form_json/);
 });
 
 test('a picture that main has already can be merged and moved', () => {
