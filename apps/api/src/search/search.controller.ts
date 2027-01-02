@@ -19,6 +19,15 @@ export class SearchController {
     return this.searches.addAnyway(id);
   }
 
+  /** Pass on an over-the-cap search result (backlog 86), and its Undo. Both answer nothing. */
+  @Post('hits/:id/pass') @HttpCode(204) pass(@Param('id', ParseIntPipe) id: number) {
+    this.searches.pass(id);
+  }
+
+  @Delete('hits/:id/pass') @HttpCode(204) unpass(@Param('id', ParseIntPipe) id: number) {
+    this.searches.unpass(id);
+  }
+
   @Put(':id') update(@Param('id', ParseIntPipe) id: number, @Body() body: unknown) {
     return this.searches.update(id, parse(SearchInput, body));
   }

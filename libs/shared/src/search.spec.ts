@@ -160,10 +160,11 @@ describe('schemas and copy', () => {
     expect(s).not.toMatch(/null|\(\)|:\s*$/);
     expect(s.length).toBeGreaterThan(5);
   });
-  it('STICKY', () => expect(STICKY).toEqual(['gone', 'pay', 'not_remote']));
+  // `passed` is the person's own "I do not want this one" (backlog 86), so no later search brings the link back.
+  it('STICKY', () => expect(STICKY).toEqual(['gone', 'pay', 'not_remote', 'passed']));
   it.each([
     ['not_a_post', null, 'Not a single job post'], ['not_a_post', 'Private address', 'Private address'], ['repeated', null, 'Listed twice in this search'], ['in_app', 'A - B', 'Already in the app: A - B'], ['seen', null, 'Dropped by an earlier search'], ['seen', 'Post is gone (HTTP 404)', 'Dropped by an earlier search: Post is gone (HTTP 404)'],
-    ['not_remote', 'Hybrid', 'Not remote (Hybrid)'], ['pay', 'Top $1, you want $2', 'Pay below your minimum (Top $1, you want $2)'], ['gone', 'HTTP 404', 'Post is gone (HTTP 404)'], ['same_role', 'A - B', 'Same role as A - B'],
+    ['not_remote', 'Hybrid', 'Not remote (Hybrid)'], ['pay', 'Top $1, you want $2', 'Pay below your minimum (Top $1, you want $2)'], ['gone', 'HTTP 404', 'Post is gone (HTTP 404)'], ['same_role', 'A - B', 'Same role as A - B'], ['passed', null, 'Passed'],
   ] as const)('copy.search.reason %s', (r, d, text) => expect(copy.search.reason(r, d)).toBe(text));
 });
 

@@ -27,9 +27,9 @@ export const SearchHit = z.object({
 export type SearchHit = z.infer<typeof SearchHit>;
 export const SearchCall = z.object({ hits: z.array(SearchHit) });
 
-export type SearchReason = 'not_a_post' | 'repeated' | 'in_app' | 'seen' | 'not_remote' | 'pay' | 'gone' | 'same_role' | 'known_post';
-/** Reasons a later search never retries. */
-export const STICKY: SearchReason[] = ['gone', 'pay', 'not_remote'];
+export type SearchReason = 'not_a_post' | 'repeated' | 'in_app' | 'seen' | 'not_remote' | 'pay' | 'gone' | 'same_role' | 'known_post' | 'passed';
+/** Reasons a later search never retries: `passed` is the person's own "I do not want this one" (backlog 86), so no search brings it back. */
+export const STICKY: SearchReason[] = ['gone', 'pay', 'not_remote', 'passed'];
 export type Drop = { reason: SearchReason; detail: string | null };
 
 /** The queries a search runs (idea 15): the user's own, trimmed and non-empty, when any survive; else the profile's titles, work mode and locations, trimmed and non-empty. The board adapters always run against this output; the AI prompt goes through it only in its profile-fallback branch - with the user's own queries, prompts.search renders the caller's lines()-trimmed list directly (same per-line trim convention, so the two agree there too). */
@@ -137,7 +137,7 @@ export function pass2(hits: SearchHit[], counts: boolean[], candidates: boolean[
 }
 
 export interface SearchView { id: number; name: string; queries: string; sites: string; everyHours: number | null; cap: number; nextRunAt: string | null; running: boolean; last: { at: string; state: 'running' | 'done' | 'failed'; added: number } | null; /** The search's adapter state rows for the row chip: `warning` = 3+ consecutive failures (that board falls back to AI search). Only rows for sites the search currently lists: a removed board never shows a stale chip. Ordered by ADAPTER_ORDER. */ adapters: { domain: string; warning: boolean }[] }
-export interface SearchHitView { id: number; url: string; title: string; company: string | null; verdict: 'added' | 'dropped' | 'over_cap'; reason: SearchReason | null; text: string; jobId: number | null; canAdd: boolean }
+export interface SearchHitView { id: number; url: string; title: string; company: string | null; verdict: 'added' | 'dropped' | 'over_cap'; reason: SearchReason | null; text: string; jobId: number | null; canAdd: boolean; /** The row can be passed (backlog 86): over the cap and not added anyway. */ canPass: boolean }
 /** The time-windowed board search (idea 15): one entry per adapter a run attempted, persisted on the run as `AdapterResults` JSON. */
 export const ADAPTER_OUTCOMES = ['ok','error','stale','window-overflow','lane-busy','no-session','budget-exhausted'] as const;
 export type AdapterOutcome = (typeof ADAPTER_OUTCOMES)[number];

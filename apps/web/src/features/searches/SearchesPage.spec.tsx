@@ -3,9 +3,10 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { toast } from '@/lib/messages';
 import { spoken } from '../../test/toasts';
 import { http, HttpResponse } from 'msw';
-import type { AdapterEntry, SearchesData, SearchHitView, SearchRunView, SearchView } from '@jh/shared';
+import { copy, type AdapterEntry, type SearchesData, type SearchHitView, type SearchRunView, type SearchView } from '@jh/shared';
 import { MessageBar as Toaster } from '@/features/shell/MessageBar';
 import { server } from '../../test/setup';
+import { COMPACT } from '@/lib/use-compact';
 import { job, renderWithClient, testQueryClient } from '../../test/fixtures';
 import { Tabs } from '@/components/ui/tabs';
 import { TopBar } from '@/features/shell/TopBar';
@@ -18,8 +19,13 @@ const search = (id: number, o: Partial<SearchView> = {}): SearchView => ({
   last: { at: '2026-11-28T07:02:41.000Z', state: 'done', added: 1 }, adapters: [], ...o,
 });
 const hit = (id: number, o: Partial<SearchHitView> = {}): SearchHitView => ({
-  id, url: `https://boards.greenhouse.io/co${id}/jobs/${id}?x=1`, title: `Title ${id}`, company: `Co${id}`, verdict: 'added', reason: null, text: 'Added', jobId: 100 + id, canAdd: false, ...o,
+  id, url: `https://boards.greenhouse.io/co${id}/jobs/${id}?x=1`, title: `Title ${id}`, company: `Co${id}`, verdict: 'added', reason: null, text: 'Added', jobId: 100 + id, canAdd: false, canPass: false, ...o,
 });
+/** Two links over the cap, each with its Pass: for a Pass twice in a row, and for the focus that lands on a neighbour. */
+const TWO_OVER = [
+  hit(4, { verdict: 'over_cap', text: 'Over the cap', jobId: null, canAdd: true, canPass: true }),
+  hit(5, { verdict: 'over_cap', text: 'Over the cap', jobId: null, canAdd: true, canPass: true }),
+];
 /** The rows the hits endpoint answers per run id. `run()` fills it from its `hits` argument and derives the run's counts from the same rows, so a chip count and the rows it counts can never disagree. */
 let hitRows: Record<number, SearchHitView[]>;
 // `counts` is omitted, not merely overridden: a caller that passes it gets a compile error instead of a value silently dropped.
@@ -38,7 +44,7 @@ const MIXED = [
   hit(1),
   hit(2, { verdict: 'dropped', reason: 'gone', text: 'Post is gone (HTTP 404)', jobId: null, canAdd: true }),
   hit(3, { verdict: 'dropped', reason: 'in_app', text: 'Already in the app: Co3 - Title 3', jobId: null, canAdd: false }),
-  hit(4, { verdict: 'over_cap', text: 'Over the cap', jobId: null, canAdd: true }),
+  hit(4, { verdict: 'over_cap', text: 'Over the cap', jobId: null, canAdd: true, canPass: true }),
   hit(5, { verdict: 'dropped', reason: 'gone', text: 'Post is gone', jobId: null, canAdd: true }),
 ];
 
@@ -82,6 +88,9 @@ beforeEach(() => {
       return runStatus === 202 ? HttpResponse.json({ runId: 1 }, { status: 202 }) : HttpResponse.json({ message: 'A search is already running.' }, { status: runStatus });
     }),
     http.post('*/api/searches/hits/:id/add', async ({ request }) => { await record(request); return HttpResponse.json({ jobId: 77 }); }),
+    // Both answer nothing and leave the rows as they are; a test of what a Pass does to the screen overrides them.
+    http.post('*/api/searches/hits/:id/pass', async ({ request }) => { await record(request); return new HttpResponse(null, { status: 204 }); }),
+    http.delete('*/api/searches/hits/:id/pass', async ({ request }) => { await record(request); return new HttpResponse(null, { status: 204 }); }),
     http.get('*/api/jobs', () => HttpResponse.json({ jobs: [], rejected: [], noProfile: false, line: 5 })),
     http.get('*/api/profile', () => HttpResponse.json({ preferences: { workMode: 'remote-only', titles: '', locations: [] } })),
     http.get('*/api/integrations', () => HttpResponse.json({ linkedin: { login: { state: 'none', at: null, readOkAt: null } } })),
@@ -801,7 +810,7 @@ describe('SearchesPage focus', () => {
     const add = screen.getByRole('button', { name: 'Add anyway: Co4' });
     add.focus();
     fireEvent.click(add);
-    runs = { 1: [run(1, { found: 5, added: 1, hits: MIXED.map((h) => (h.id === 4 ? { ...h, jobId: 77, canAdd: false } : h)) })] };
+    runs = { 1: [run(1, { found: 5, added: 1, hits: MIXED.map((h) => (h.id === 4 ? { ...h, jobId: 77, canAdd: false, canPass: false } : h)) })] };
     await waitFor(() => expect(active()).toBe(within(row('Co4 Title 4')).getByRole('button', { name: 'Open Co4' })));
   });
 
@@ -814,6 +823,238 @@ describe('SearchesPage focus', () => {
     const box = screen.getByText('boom').parentElement as HTMLElement;
     expect(await within(box).findByText('A search is already running.')).toBeTruthy();
     expect(screen.getAllByText('A search is already running.')).toHaveLength(1);
+  });
+});
+
+describe('Pass on an over-the-cap link', () => {
+  // A toast left by an earlier test would offer its own Undo.
+  beforeEach(() => { toast.dismiss(); });
+
+  const PASSED: Partial<SearchHitView> = { verdict: 'dropped', reason: 'passed', text: 'Passed', canAdd: true, canPass: false };
+  const BACK: Partial<SearchHitView> = { verdict: 'over_cap', reason: null, text: 'Over the cap', canAdd: true, canPass: true };
+  /** The rows the hits endpoint answers once a Pass, or its Undo, has landed: the row moves as the API moves it. */
+  const moved = (id: number, to: Partial<SearchHitView>) => {
+    hitRows[1] = (hitRows[1] ?? []).map((h) => (h.id === id ? { ...h, ...to } : h));
+  };
+  /** Both of a Pass's routes move the row, as the API does. */
+  const moves = () => server.use(
+    http.post('*/api/searches/hits/:id/pass', async ({ request, params }) => { await record(request); moved(Number(params.id), PASSED); return new HttpResponse(null, { status: 204 }); }),
+    http.delete('*/api/searches/hits/:id/pass', async ({ request, params }) => { await record(request); moved(Number(params.id), BACK); return new HttpResponse(null, { status: 204 }); }),
+  );
+  /** One search, one run of these rows. */
+  const showRun = (hits: SearchHitView[]) => {
+    data = { searches: [search(1)] };
+    runs = { 1: [run(1, { found: hits.length, added: hits.filter((h) => h.verdict === 'added').length, hits })] };
+  };
+  const press = async (name: RegExp | string) => {
+    const b = screen.getByRole('button', { name });
+    b.focus();
+    fireEvent.click(b);
+    return b;
+  };
+  /** The page with the message bar, for a test that reads what was said or presses its Undo. */
+  const showBar = () => { renderWithClient(<><SearchesPage onOpen={vi.fn()} /><Toaster /></>); };
+  /** The words said in this file so far, and the last one: the history is the whole file's, so a bare count here carries earlier tests' Passes. */
+  const said = (text: string) => spoken.getHistory().filter((t) => 'title' in t && t.title === text).length;
+  const lastSaid = () => (spoken.getHistory().at(-1) as { title?: string } | undefined)?.title;
+
+  it('Pass sits beside Add anyway on a row that can be passed, and only there', async () => {
+    moves();
+    showRun(MIXED);
+    show();
+    await screen.findByRole('button', { name: /Co1 Title 1/ });
+    unfold();
+    const r = within(row('Co4 Title 4'));
+    expect(r.getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Add anyway: Co4', 'Pass: Co4']);
+    // Add anyway first, then Pass: one box, so the row's wrap cannot take them apart
+    expect(r.getAllByRole('button')[0].parentElement).toBe(r.getAllByRole('button')[1].parentElement);
+    const pass = r.getByRole('button', { name: 'Pass: Co4' });
+    expect(pass.getAttribute('title')).toBe('Pass');
+    expect(pass.textContent).toBe(''); // the icon only
+    // No Pass on a row that cannot be passed: dropped, or already added anyway
+    expect(within(row('Co2 Title 2')).queryByRole('button', { name: /^Pass/ })).toBeNull();
+    expect(within(row('Co3 Title 3')).queryByRole('button', { name: /^Pass/ })).toBeNull();
+    expect(within(row('Co5 Title 5')).queryByRole('button', { name: /^Pass/ })).toBeNull();
+    fireEvent.click(pass);
+    await waitFor(() => expect(calls).toEqual([{ method: 'POST', path: '/api/searches/hits/4/pass', body: null }]));
+  });
+
+  it('a link with no company is named by its title alone', async () => {
+    moves();
+    showRun([hit(6, { verdict: 'over_cap', company: null, text: 'Over the cap', jobId: null, canAdd: true, canPass: true })]);
+    show();
+    await screen.findByRole('heading', { name: 'Skipped' });
+    unfold();
+    expect(within(row('Title 6')).getByRole('button', { name: 'Pass: Title 6' })).toBeTruthy();
+  });
+
+  it('while a Pass is out both of its row\'s buttons are off, and a second press sends nothing', async () => {
+    const answer = hold('post', '*/api/searches/hits/:id/pass');
+    showRun(MIXED);
+    show();
+    await screen.findByRole('button', { name: /Co1 Title 1/ });
+    unfold();
+    const r = within(row('Co4 Title 4'));
+    const add = r.getByRole('button', { name: 'Add anyway: Co4' });
+    const pass = r.getByRole('button', { name: 'Pass: Co4' });
+    pass.focus();
+    fireEvent.click(pass);
+    await waitFor(() => expect([add, pass].map((b) => b.getAttribute('aria-disabled'))).toEqual(['true', 'true']));
+    expect(document.activeElement).toBe(pass);
+    fireEvent.click(pass); // a second press while it is out
+    fireEvent.click(add); // and the other one on the same row
+    await new Promise((res) => setTimeout(res, 100)); // the handler records asynchronously
+    expect(calls).toHaveLength(1);
+    await answer(204);
+    await waitFor(() => expect([add, pass].map((b) => b.getAttribute('aria-disabled'))).toEqual([null, null]));
+  });
+
+  it('two Passes in a row: each is sent, and the second is not swallowed by the first', async () => {
+    moves();
+    showRun([hit(1), ...TWO_OVER]);
+    show();
+    await screen.findByRole('button', { name: /Co1 Title 1/ });
+    unfold();
+    const before = said('Passed.');
+    await press('Pass: Co4');
+    await waitFor(() => expect(said('Passed.')).toBe(before + 1));
+    await press('Pass: Co5');
+    await waitFor(() => expect(said('Passed.')).toBe(before + 2));
+    expect(calls.map((c) => c.path)).toEqual(['/api/searches/hits/4/pass', '/api/searches/hits/5/pass']);
+    expect(screen.getByRole('button', { name: /^Passed2$/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Over the cap/ })).toBeNull();
+  });
+
+  it('Pass says "Passed." with an Undo, and the Undo puts the link back under Over the cap', async () => {
+    moves();
+    showRun(MIXED);
+    showBar();
+    await screen.findByRole('button', { name: /Co1 Title 1/ });
+    unfold();
+    fireEvent.click(await press('Pass: Co4'));
+    expect(await screen.findByText('Passed.')).toBeTruthy();
+    expect(lastSaid()).toBe('Passed.');
+    // The link left "Over the cap" for "Passed", closed like the others
+    expect(screen.queryByRole('button', { name: /^Over the cap/ })).toBeNull();
+    expect(screen.queryByText('Co4 Title 4')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /^Passed1$/ }));
+    expect(within(row('Co4 Title 4')).getByText('Passed')).toBeTruthy();
+    // No Pass on a passed link; its Add anyway is the way back once the message is gone
+    expect(within(row('Co4 Title 4')).queryByRole('button', { name: /^Pass/ })).toBeNull();
+    expect(within(row('Co4 Title 4')).getByRole('button', { name: 'Add anyway: Co4' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(await screen.findByText('Pass undone.')).toBeTruthy();
+    expect(lastSaid()).toBe('Pass undone.');
+    await waitFor(() => expect(calls).toContainEqual({ method: 'DELETE', path: '/api/searches/hits/4/pass', body: null }));
+    expect(within(row('Co4 Title 4')).getByRole('button', { name: 'Pass: Co4' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Over the cap1$/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Passed/ })).toBeNull();
+  });
+
+  it('a refused Pass says so and the row stays where it was', async () => {
+    showRun(MIXED);
+    server.use(http.post('*/api/searches/hits/:id/pass', async ({ request }) => { await record(request); return HttpResponse.json({ message: copy.search.cantPass }, { status: 400 }); }));
+    showBar();
+    await screen.findByRole('button', { name: /Co1 Title 1/ });
+    unfold();
+    fireEvent.click(await press('Pass: Co4'));
+    expect(await screen.findByText(copy.search.cantPass)).toBeTruthy();
+    expect(lastSaid()).toBe(copy.search.cantPass);
+    expect(screen.getByRole('button', { name: /^Over the cap1$/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Pass: Co4' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Passed/ })).toBeNull();
+    expect(calls).toEqual([{ method: 'POST', path: '/api/searches/hits/4/pass', body: null }]);
+  });
+
+  it('Pass hands focus to the next row\'s Pass button', async () => {
+    moves();
+    showRun([hit(1), ...TWO_OVER]);
+    show();
+    await screen.findByRole('button', { name: /Co1 Title 1/ });
+    unfold();
+    fireEvent.click(await press('Pass: Co4'));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Pass: Co5' })));
+  });
+
+  it('Pass on the last row hands focus to the one before it', async () => {
+    moves();
+    showRun([hit(1), ...TWO_OVER]);
+    show();
+    await screen.findByRole('button', { name: /Co1 Title 1/ });
+    unfold();
+    fireEvent.click(await press('Pass: Co5'));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Pass: Co4' })));
+  });
+
+  it('Pass with no other row to take it hands focus to the group\'s own button', async () => {
+    moves();
+    // The second link is over the cap but not passable (added anyway): it stays in the group, with no Pass of its own
+    showRun([hit(1), hit(4, { verdict: 'over_cap', text: 'Over the cap', jobId: null, canAdd: true, canPass: true }), hit(6, { verdict: 'over_cap', text: 'Over the cap', jobId: null, canAdd: false, canPass: false })]);
+    show();
+    await screen.findByRole('button', { name: /Co1 Title 1/ });
+    unfold();
+    fireEvent.click(await press('Pass: Co4'));
+    const group = await screen.findByRole('button', { name: /^Over the cap1$/ });
+    await waitFor(() => expect(document.activeElement).toBe(group));
+  });
+
+  it('Pass on the last passable row of a group that then goes hands focus to the section\'s heading', async () => {
+    moves();
+    showRun(MIXED); // the only over-the-cap link is Co4
+    show();
+    await screen.findByRole('button', { name: /Co1 Title 1/ });
+    unfold();
+    fireEvent.click(await press('Pass: Co4'));
+    const head = await screen.findByRole('heading', { name: 'Skipped' });
+    await waitFor(() => expect(document.activeElement).toBe(head));
+    expect(screen.queryByRole('button', { name: /^Over the cap/ })).toBeNull();
+  });
+
+  it('a Pass answered after the person moved on leaves focus where it is', async () => {
+    server.use(http.post('*/api/searches/hits/:id/pass', async ({ request, params }) => { await record(request); await new Promise((r) => setTimeout(r, 300)); moved(Number(params.id), PASSED); return new HttpResponse(null, { status: 204 }); }));
+    showRun([hit(1), ...TWO_OVER]);
+    show();
+    await screen.findByRole('button', { name: /Co1 Title 1/ });
+    unfold();
+    fireEvent.click(await press('Pass: Co4'));
+    runNow().focus();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Pass: Co5' })).toBeTruthy());
+    await new Promise((r) => setTimeout(r, 400));
+    expect(screen.queryByRole('button', { name: /^Passed1$/ })).toBeTruthy(); // the row did move
+    expect(document.activeElement).toBe(runNow());
+  });
+
+  it('Undo of a Pass does not move focus into the links', async () => {
+    moves();
+    showRun(MIXED);
+    showBar();
+    await screen.findByRole('button', { name: /Co1 Title 1/ });
+    unfold();
+    fireEvent.click(await press('Pass: Co4'));
+    await waitFor(() => expect(lastSaid()).toBe('Passed.'));
+    const undo = await screen.findByRole('button', { name: 'Undo' });
+    undo.focus();
+    fireEvent.click(undo);
+    await waitFor(() => expect(lastSaid()).toBe('Pass undone.'));
+    expect(document.activeElement === document.body || (document.activeElement as HTMLElement).closest('[data-message-bar]')).toBe(true);
+  });
+
+  it('on a phone both icons are the larger size, and still one box', async () => {
+    const real = window.matchMedia;
+    // The phone's page stands on a history entry of its own, and every later test starts from what the address says: put it back.
+    const hist = window.history.state;
+    window.matchMedia = ((q: string) => ({ ...real(q), matches: q === COMPACT, media: q, addEventListener: () => undefined, removeEventListener: () => undefined })) as never;
+    try {
+      moves();
+      showRun([hit(1), ...TWO_OVER]);
+      renderWithClient(<SearchesPage onOpen={vi.fn()} at={{ search: 1, run: 1 }} />); // a phone opens the run as its own page
+      await screen.findByRole('button', { name: /Co1 Title 1/ });
+      unfold();
+      const both = within(row('Co4 Title 4')).getAllByRole('button');
+      expect(both.map((b) => b.getAttribute('aria-label'))).toEqual(['Add anyway: Co4', 'Pass: Co4']);
+      for (const b of both) expect(b.className).toContain('size-11');
+      expect(both[0].parentElement).toBe(both[1].parentElement);
+    } finally { window.matchMedia = real; window.history.replaceState(hist, ''); }
   });
 });
 
@@ -1091,7 +1332,7 @@ describe('fix round 1', () => {
     unfold();
     fireEvent.click(screen.getByRole('button', { name: 'Add anyway: Co4' }));
     runNow().focus();
-    runs = { 1: [run(1, { found: 5, added: 1, hits: MIXED.map((h) => (h.id === 4 ? { ...h, jobId: 77, canAdd: false } : h)) })] };
+    runs = { 1: [run(1, { found: 5, added: 1, hits: MIXED.map((h) => (h.id === 4 ? { ...h, jobId: 77, canAdd: false, canPass: false } : h)) })] };
     await answer(200, { jobId: 77 });
     await screen.findByRole('button', { name: 'Open Co4' });
     expect(document.activeElement).toBe(runNow());

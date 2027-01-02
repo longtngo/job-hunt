@@ -603,6 +603,8 @@ export const copy = {
     privateLink: 'This link leads to a private address.',
     cantAdd: 'This link cannot be added.',
     cantAddPrivate: 'This link points to a private address, so it cannot be added.',
+    /** A Pass, or its Undo, refused: the row is no longer over the cap, or is already added anyway. */
+    cantPass: 'This link cannot be passed.',
     notFound: (what: 'Search' | 'Link' | 'Run', id: number) => `${what} ${id} not found`,
     added: 'Added',
     overCap: 'Over the cap',
@@ -620,6 +622,7 @@ export const copy = {
         gone: paren('Post is gone'),
         same_role: d ? `Same role as ${d}` : 'Same role as another job',
         known_post: d ? `Another post of ${d}` : 'Another post of a job you have',
+        passed: 'Passed', // the person's own: "I do not want this one" (backlog 86), and the group it moves to
       }[r];
     },
   },

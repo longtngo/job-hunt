@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { copy, endedWord, type AdapterEntry, type FoldedLink, type JobSummary, type SearchHitView, type SearchRunView } from '@jh/shared';
-import { ChevronDownIcon, ChevronRightIcon, PlusIcon, TriangleAlertIcon } from 'lucide-react';
+import { BanIcon, ChevronDownIcon, ChevronRightIcon, PlusIcon, TriangleAlertIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { useAddHit, useJobs, useOnce, useRunHits } from '@/api/hooks';
+import { useAddHit, useJobs, useOnce, usePassHit, useRunHits, useUnpassHit } from '@/api/hooks';
+import { toast } from '@/lib/messages';
 import { columnLabel } from '@/features/shared/MetaLine';
 import { ScoreTile } from '@/features/shared/ScoreTile';
 import { dateTime, linkLabel, plural } from '@/lib/format';
@@ -40,16 +41,26 @@ const why = (e: AdapterEntry) => {
   }
 };
 
-/** The hits under the reason they were skipped, in first-seen order; a host check's own words name its group. */
+/** The group a link shows under: "Over the cap" for a survivor past the cap, the drop's own words otherwise (a host check's own words
+ * name their group). A passed link is here too, under "Passed" (backlog 86). */
+const groupKey = (h: SearchHitView) => (h.verdict === 'over_cap' ? 'Over the cap' : h.reason === 'not_a_post' || !h.reason ? h.text : copy.search.reason(h.reason, null));
+
+/** The hits under the reason they were skipped, in first-seen order. */
 function skippedGroups(hits: SearchHitView[]) {
   const m = new Map<string, SearchHitView[]>();
   for (const h of hits) {
     if (h.verdict === 'added') continue;
-    const k = h.verdict === 'over_cap' ? 'Over the cap' : h.reason === 'not_a_post' || !h.reason ? h.text : copy.search.reason(h.reason, null);
+    const k = groupKey(h);
     m.set(k, [...(m.get(k) ?? []), h]);
   }
   return [...m];
 }
+
+/** What a Pass says, and what its Undo says (backlog 86). The Inbox's Pass says "Passed on <job>." and its Undo "<job> is as it was.":
+ * both name a job, and this is a link a search found and no job ever was - so these are its own words, through the same helpers. */
+const PASS_SAYS = 'Passed.';
+const PASS_UNDONE = 'Pass undone.';
+const PASS_FAILED = "Couldn't undo the pass.";
 
 export interface RunViewProps {
   run: SearchRunView; searchId: number; compact: boolean;
@@ -153,12 +164,14 @@ const inAppName = (x: SearchHitView) => {
   return x.reason === 'in_app' && x.jobId != null && x.text.startsWith(p) ? x.text.slice(p.length).replace(/^:\s*/, '') : '';
 };
 
-function Hits({ run, searchId, compact, onOpen, skippedRef }: { run: SearchRunView; searchId: number; compact: boolean; onOpen: (id: number) => void; skippedRef: React.Ref<HTMLHeadingElement> }) {
+function Hits({ run, searchId, compact, onOpen, skippedRef }: { run: SearchRunView; searchId: number; compact: boolean; onOpen: (id: number) => void; skippedRef: React.RefObject<HTMLHeadingElement | null> }) {
   const { data, isError, refetch } = useRunHits(searchId, run.id, true);
   const list = useJobs().data;
   const jobs = list?.jobs;
   const add = useAddHit();
-  const { once, pending } = useOnce(); // each row is busy until its own answer
+  const pass = usePassHit();
+  const unpass = useUnpassHit();
+  const { once, pending } = useOnce(); // each row is busy until its own answer: Add anyway and its Pass share the row's key, so both are off while either is out
   const [open, setOpen] = useState<string[]>([]);
   // Focus goes to the Open that replaces Add anyway. It shows once the refetched rows render, which can be after the save settles.
   const opens = useRef(new Map<number, HTMLButtonElement>());
@@ -170,7 +183,38 @@ function Hits({ run, searchId, compact, onOpen, skippedRef }: { run: SearchRunVi
     if (!a || a === document.body || el.closest('li')?.contains(a)) el.focus();
     setAdded(null);
   }, [added, data]);
+  // A Pass takes its row out of the group, so its button goes with it: a neighbour's Pass takes focus, once the refetched rows render.
+  const passes = useRef(new Map<number, HTMLButtonElement>());
+  const groupButtons = useRef(new Map<string, HTMLButtonElement>());
+  /** The row that was passed, and the two beside it as they were then: once the rows move, the row is gone and nothing is beside it. */
+  const [passed, setPassed] = useState<{ id: number; group: string; after: number | null; before: number | null } | null>(null);
+  useEffect(() => {
+    if (!passed || !data) return;
+    // The rows have not moved yet: the refetch is still out. Wait for them rather than give up on the move.
+    if (data.some((h) => h.id === passed.id && groupKey(h) === passed.group)) return;
+    const own = groupButtons.current.get(passed.group);
+    const inside = own?.isConnected ? own : skippedRef.current;
+    const el = (passed.after == null ? undefined : passes.current.get(passed.after)) ?? (passed.before == null ? undefined : passes.current.get(passed.before)) ?? inside;
+    const a = document.activeElement;
+    // The person has gone elsewhere (a field, a button outside these links): the focus stays where they put it.
+    const taken = a != null && a !== document.body && a.isConnected && !inside?.contains(a);
+    if (el && !taken) el.focus();
+    setPassed(null);
+  }, [passed, data]);
+  /** "I do not want this one": the link leaves its group, and no later search brings it back. The message carries the way back. */
+  const doPass = (x: SearchHitView) => {
+    const group = groupKey(x);
+    const rows = (data ?? []).filter((h) => groupKey(h) === group);
+    const i = rows.findIndex((h) => h.id === x.id);
+    const at = { id: x.id, group, after: rows[i + 1]?.id ?? null, before: rows[i - 1]?.id ?? null };
+    // Once the answer is in, the rows are on their way: the focus waits for them, and the message is said then too.
+    return pass.mutateAsync(x.id).then(() => {
+      setPassed(at);
+      toast(PASS_SAYS, { undo: { said: PASS_UNDONE, failed: PASS_FAILED, run: () => unpass.mutateAsync(x.id) } });
+    });
+  };
   const h = compact ? 'h-11' : 'h-9';
+  const icon = cn('size-9', compact && 'size-11');
   if (!data) {
     // A later failed poll keeps the rows already shown: the error is for a run with nothing to show.
     return isError ? (
@@ -194,7 +238,7 @@ function Hits({ run, searchId, compact, onOpen, skippedRef }: { run: SearchRunVi
             const shown = open.includes(reason);
             return (
               <div key={reason} className="border-b">
-                <button type="button" aria-expanded={shown} onClick={() => setOpen(shown ? open.filter((r) => r !== reason) : [...open, reason])} className={cn('flex w-full items-center gap-2 py-2 text-left text-sm hover:bg-muted', compact ? 'min-h-11' : 'min-h-9')}>
+                <button type="button" ref={(el) => { if (el) groupButtons.current.set(reason, el); else groupButtons.current.delete(reason); }} aria-expanded={shown} onClick={() => setOpen(shown ? open.filter((r) => r !== reason) : [...open, reason])} className={cn('flex w-full items-center gap-2 py-2 text-left text-sm hover:bg-muted', compact ? 'min-h-11' : 'min-h-9')}>
                   {shown ? <ChevronDownIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden /> : <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
                   <span className="min-w-0 flex-1 break-words">{reason}</span>
                   <span className="text-muted-foreground tabular-nums">{hits.length}</span>
@@ -213,7 +257,13 @@ function Hits({ run, searchId, compact, onOpen, skippedRef }: { run: SearchRunVi
                             </div>
                           </div>
                           {x.jobId != null && !inApp && <Button ref={(el) => { if (el) opens.current.set(x.id, el); else opens.current.delete(x.id); }} variant="outline" className={h} aria-label={`Open ${x.company ?? x.title}`} onClick={() => x.jobId != null && onOpen(x.jobId)}>Open</Button>}
-                          {x.canAdd && <Button variant="outline" className={cn('size-9', compact && 'size-11')} title="Add anyway" aria-label={`Add anyway: ${x.company ?? x.title}`} disabled={pending(String(x.id))} onClick={() => once(String(x.id), () => add.mutateAsync(x.id).then(() => setAdded(x.id)))}><PlusIcon aria-hidden /></Button>}
+                          {/* Add anyway first, then Pass: one box, so the row's wrap cannot take the pair apart (backlog 86). */}
+                          {(x.canAdd || x.canPass) && (
+                            <div className="flex shrink-0 items-center gap-1">
+                              {x.canAdd && <Button variant="outline" className={icon} title="Add anyway" aria-label={`Add anyway: ${x.company ?? x.title}`} disabled={pending(String(x.id))} onClick={() => once(String(x.id), () => add.mutateAsync(x.id).then(() => setAdded(x.id)))}><PlusIcon aria-hidden /></Button>}
+                              {x.canPass && <Button ref={(el) => { if (el) passes.current.set(x.id, el); else passes.current.delete(x.id); }} variant="outline" className={icon} title="Pass" aria-label={`Pass: ${x.company ?? x.title}`} disabled={pending(String(x.id))} onClick={() => once(String(x.id), () => doPass(x))}><BanIcon aria-hidden /></Button>}
+                            </div>
+                          )}
                         </div>
                       );
                     }} />

@@ -940,6 +940,148 @@ describe('add anyway', () => {
   });
 });
 
+describe('pass', () => {
+  /** A search of cap 1: its first hit is added, its second is over the cap. `over` is that row. */
+  const overTheCap = async () => {
+    const runId = await run([hit(1), hit(2)], { cap: 1 });
+    return { runId, over: hitRows(runId)[1] };
+  };
+
+  it('an over-the-cap link is passed once: it leaves the group, no job is made, and a second press is refused', async () => {
+    const { runId, over } = await overTheCap();
+    expect(svc.runHits(1, runId).map((h) => h.canPass)).toEqual([false, true]);
+    expect(svc.runHits(1, runId)[1]).toMatchObject({ verdict: 'over_cap', text: copy.search.overCap, canAdd: true });
+    svc.pass(over.id);
+    expect(hitRows(runId)[1]).toMatchObject({ verdict: 'dropped', reason: 'passed', detail: null, addedAnywayJobId: null, jobId: null });
+    expect(jobCount()).toBe(1); // only the hit the run added: passing makes nothing
+    // The row reads as passed, keeps its Add anyway (the way back once the message is gone), and can no longer be passed
+    expect(svc.runHits(1, runId)[1]).toMatchObject({ verdict: 'dropped', reason: 'passed', text: 'Passed', canAdd: true, canPass: false });
+    expect(svc.runs(1).runs[0].counts).toEqual({ added: 1, dropped: 1, overCap: 0 });
+    expect(() => svc.pass(over.id)).toThrow(new BadRequestException(copy.search.cantPass));
+    expect(hitRows(runId)[1]).toMatchObject({ verdict: 'dropped', reason: 'passed' });
+  });
+
+  it('a link already added anyway cannot be passed', async () => {
+    const { runId, over } = await overTheCap();
+    const { jobId } = await svc.addAnyway(over.id);
+    expect(hitRows(runId)[1]).toMatchObject({ verdict: 'over_cap', addedAnywayJobId: jobId });
+    expect(svc.runHits(1, runId)[1]).toMatchObject({ canPass: false, canAdd: false });
+    expect(() => svc.pass(over.id)).toThrow(new BadRequestException(copy.search.cantPass));
+    expect(hitRows(runId)[1].verdict).toBe('over_cap'); // nothing was written
+  });
+
+  it('a passed link can still be added anyway, and its Undo is then refused', async () => {
+    const { runId, over } = await overTheCap();
+    svc.pass(over.id);
+    const { jobId } = await svc.addAnyway(over.id);
+    expect(jobCount()).toBe(2);
+    expect(hitRows(runId)[1]).toMatchObject({ verdict: 'dropped', reason: 'passed', addedAnywayJobId: jobId });
+    expect(svc.runHits(1, runId)[1]).toMatchObject({ canAdd: false, canPass: false, jobId });
+    expect(() => svc.unpass(over.id)).toThrow(new BadRequestException(copy.search.cantPass));
+    expect(hitRows(runId)[1]).toMatchObject({ verdict: 'dropped', reason: 'passed' });
+  });
+
+  it('Undo puts the link back over the cap, and a second Undo is refused', async () => {
+    const { runId, over } = await overTheCap();
+    svc.pass(over.id);
+    svc.unpass(over.id);
+    expect(hitRows(runId)[1]).toMatchObject({ verdict: 'over_cap', reason: null, detail: null, addedAnywayJobId: null });
+    expect(svc.runHits(1, runId)[1]).toMatchObject({ text: copy.search.overCap, canAdd: true, canPass: true });
+    expect(() => svc.unpass(over.id)).toThrow(new BadRequestException(copy.search.cantPass));
+    expect(hitRows(runId)[1].verdict).toBe('over_cap');
+  });
+
+  it('a row that is not over the cap is neither passed nor undone', async () => {
+    statuses.set(hit(1).url, 410);
+    const runId = await run([hit(1), hit(2), hit(3)], { cap: 1 });
+    const [gone, added] = hitRows(runId);
+    expect(hitRows(runId).map((r) => r.verdict)).toEqual(['dropped', 'added', 'over_cap']);
+    expect(() => svc.pass(gone.id)).toThrow(new BadRequestException(copy.search.cantPass));
+    expect(() => svc.pass(added.id)).toThrow(new BadRequestException(copy.search.cantPass));
+    expect(() => svc.unpass(gone.id)).toThrow(new BadRequestException(copy.search.cantPass));
+    expect(hitRows(runId).map((r) => [r.verdict, r.reason])).toEqual([['dropped', 'gone'], ['added', null], ['over_cap', null]]);
+    expect(jobCount()).toBe(1);
+    expect(svc.runHits(1, runId).map((h) => h.canPass)).toEqual([false, false, true]);
+  });
+
+  it('a link of a deleted search is 404, and its row is untouched', async () => {
+    const { runId, over } = await overTheCap();
+    svc.remove(1);
+    expect(() => svc.pass(over.id)).toThrow(new NotFoundException(copy.search.notFound('Link', over.id)));
+    expect(() => svc.unpass(over.id)).toThrow(new NotFoundException(copy.search.notFound('Link', over.id)));
+    expect(hitRows(runId)[1]).toMatchObject({ verdict: 'over_cap', reason: null });
+    expect(() => svc.pass(12345)).toThrow('Link 12345 not found');
+  });
+
+  it('another row with the same link, in another run, stays as it is', async () => {
+    const first = await run([hit(1), hit(2)], { cap: 1 });
+    const over = hitRows(first)[1];
+    const second = svc.create(input({ cap: 1 }));
+    ai.replies.push([hit(3), hit(2)]);
+    const { runId: r2 } = svc.start(second.id, 'manual');
+    await settled(r2);
+    const twin = hitRows(r2)[1];
+    expect(twin.url).toBe(over.url); // the same link, its own row
+    expect(twin.verdict).toBe('over_cap');
+    svc.pass(over.id);
+    expect(hitRows(first)[1].reason).toBe('passed');
+    expect(hitRows(r2)[1]).toMatchObject({ verdict: 'over_cap', reason: null });
+    expect(jobCount()).toBe(2); // hit(1) and hit(3)
+  });
+
+  it('the next run drops a passed link as seen, in this search and in another; after Undo it can come again', async () => {
+    const { over } = await overTheCap();
+    svc.pass(over.id);
+    // This search again: the link is dropped as seen, and the next one takes its place
+    const again = svc.create(input({ cap: 1 }));
+    ai.replies.push([hit(2), hit(3)]);
+    const { runId: r2 } = svc.start(again.id, 'manual');
+    await settled(r2);
+    expect(hitRows(r2).map((r) => [r.verdict, r.reason, r.detail])).toEqual([['dropped', 'seen', 'Passed'], ['added', null, null]]);
+    expect(svc.runs(again.id).runs[0].counts).toEqual({ added: 1, dropped: 1, overCap: 0 });
+    // Another search: the same link, dropped the same way
+    const other = svc.create(input({ cap: 1 }));
+    ai.replies.push([hit(2), hit(4)]);
+    const { runId: r3 } = svc.start(other.id, 'manual');
+    await settled(r3);
+    expect(hitRows(r3).map((r) => [r.verdict, r.reason])).toEqual([['dropped', 'seen'], ['added', null]]);
+    // After Undo it can come again
+    svc.unpass(over.id);
+    const back = svc.create(input({ cap: 1 }));
+    ai.replies.push([hit(2), hit(5)]); // hit(4) is a job by now, so it would be in_app
+    const { runId: r4 } = svc.start(back.id, 'manual');
+    await settled(r4);
+    expect(hitRows(r4).map((r) => [r.verdict, r.reason])).toEqual([['added', null], ['over_cap', null]]);
+  });
+
+  // The sticky links are read before the run's work, so a pass made during it is not in that map: the run reads them again inside its
+  // transaction, before the cap is counted. The gate holds the run after that read (the host check), which is the only way in.
+  it('a link passed while a search runs is dropped as seen before the cap is counted', async () => {
+    const s = svc.create(input({ cap: 1 }));
+    ai.replies.push([hit(1), hit(2)]);
+    const { runId } = svc.start(s.id, 'manual');
+    await settled(runId);
+    const over = hitRows(runId)[1];
+    expect(over.verdict).toBe('over_cap');
+    let reached = false;
+    let go!: () => void;
+    const gate = new Promise<void>((r) => { go = r; });
+    svc.lookup = async () => { reached = true; await gate; return [{ address: '93.184.216.34' }]; };
+    ai.replies.push([hit(2), hit(3)]); // the next run brings that link back
+    const { runId: second } = svc.start(s.id, 'manual');
+    await vi.waitFor(() => expect(reached).toBe(true));
+    expect(svc.runs(s.id).runs[0].counts).toEqual({ added: 0, dropped: 0, overCap: 0 }); // its rows are written only at the end
+    svc.pass(over.id);
+    go();
+    await settled(second);
+    expect(hitRows(second).map((r) => [r.verdict, r.reason, r.detail])).toEqual([['dropped', 'seen', 'Passed'], ['added', null, null]]);
+    // The passed link took no place under the cap: hit(3) is the one added. Both runs now count one dropped link each - the second is
+    // the one just passed, the first is the row the Pass moved out of "Over the cap".
+    expect(svc.runs(s.id).runs.map((r) => r.counts)).toEqual([{ added: 1, dropped: 1, overCap: 0 }, { added: 1, dropped: 1, overCap: 0 }]);
+    expect(jobCount()).toBe(2); // hit(1) and hit(3)
+  });
+});
+
 describe('list', () => {
   it('shows each search with its last run', async () => {
     const runId = await run([hit(1)]);

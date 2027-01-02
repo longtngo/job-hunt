@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { jobBox, patientMenus } from './support';
+import { frames, jobBox, patientMenus } from './support';
 
 test.beforeEach(({ page }) => patientMenus(page));
 
@@ -52,6 +52,55 @@ test('a run with a cap of 1 adds one job, and Add anyway adds the one over the c
     const { jobs } = (await (await page.request.get('/api/jobs')).json()) as { jobs: { url: string }[] };
     return jobs.map((j) => j.url).filter((u) => FOUND.includes(u)).sort();
   }, { timeout: 30_000 }).toEqual(FOUND);
+});
+
+// A link over the cap can be passed, and the message's Undo brings it back (backlog 86). The reads are answered here, as the other
+// cases in this file do: by now the database holds the fake AI's two links as jobs, so a real run of them finds nothing over the cap.
+// The rows move as the API's own rules say; the routes themselves are the API controller spec's.
+test('a link over the cap can be passed, and the message\'s Undo brings it back', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const at = new Date().toISOString();
+  type Row = { id: number; url: string; title: string; company: string; verdict: 'dropped' | 'over_cap'; reason: string | null; text: string; jobId: number | null; canAdd: boolean; canPass: boolean };
+  const PASSED = { verdict: 'dropped' as const, reason: 'passed', text: 'Passed', canPass: false };
+  const BACK = { verdict: 'over_cap' as const, reason: null, text: 'Over the cap', canPass: true };
+  let rows: Row[] = [
+    { id: 9, url: 'https://example.com/9', title: 'Engineer', company: 'Gamma', verdict: 'over_cap', reason: null, text: 'Over the cap', jobId: null, canAdd: true, canPass: true },
+    { id: 10, url: 'https://example.com/10', title: 'Engineer', company: 'Delta', verdict: 'over_cap', reason: null, text: 'Over the cap', jobId: null, canAdd: true, canPass: true },
+  ];
+  await page.route('**/api/searches**', async (route) => {
+    const u = new URL(route.request().url());
+    if (route.request().method() === 'GET') {
+      if (u.pathname === '/api/searches') return route.fulfill({ json: { searches: [{ id: 1, name: 'Links', queries: 'x', sites: '', everyHours: null, cap: 1, nextRunAt: null, running: false, last: null, adapters: [] }] } });
+      if (u.pathname.endsWith('/hits')) return route.fulfill({ json: rows });
+      return route.fulfill({ json: { runs: [{ id: 1, trigger: 'manual', state: 'done', phase: null, error: null, note: null, costUsd: 0, found: 2, added: 0, startedAt: at, finishedAt: at, adapters: [], aiSkipped: false, counts: { added: 0, dropped: 0, overCap: 2 } }], olderCount: 0 } });
+    }
+    const id = Number(u.pathname.split('/').at(-2));
+    rows = rows.map((r) => (r.id === id ? { ...r, ...(route.request().method() === 'POST' ? PASSED : BACK) } : r));
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto('/?tab=searches');
+  await runs(page).getByRole('button').first().click();
+  await page.getByRole('button', { name: /^Over the cap/ }).click();
+  await page.getByRole('button', { name: 'Pass: Gamma' }).click();
+  await expect(page.locator('[data-message-bar]').getByText('Passed.')).toBeVisible();
+  await frames(page); // the button that was pressed goes with its row; Chromium takes focus off a removed element at its next update
+  await expect(page.getByRole('button', { name: 'Pass: Delta' })).toBeFocused();
+  // Gamma left "Over the cap" for "Passed", and its Pass went with it
+  await expect(page.getByRole('button', { name: /^Over the cap\s*1$/ })).toHaveCount(1);
+  await expect(page.getByRole('button', { name: /^Passed\s*1$/ })).toHaveCount(1);
+  await page.getByRole('button', { name: /^Passed\s*1$/ }).click();
+  await expect(page.getByRole('button', { name: 'Add anyway: Gamma' })).toBeVisible();
+  await expect(page.getByRole('listitem').filter({ hasText: 'Gamma' })).toContainText('Passed'); // the row's own words, not only the group's
+  await expect(page.getByRole('button', { name: /^Pass: Gamma/ })).toHaveCount(0); // a passed link has no Pass of its own
+  // and the way back, while the message is still there. The bar takes no press for 350 ms after a message appears (APPEARS), so a
+  // press sooner is not a refusal of the Undo: it never reaches it.
+  await page.waitForTimeout(400);
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(page.locator('[data-message-bar]').getByText('Pass undone.')).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Passed/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^Over the cap\s*2$/ })).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Pass: Gamma' })).toBeVisible();
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
 
 // Every write answered late and refused: what was typed stays, and nothing moves.

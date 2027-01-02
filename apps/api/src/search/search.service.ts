@@ -30,8 +30,9 @@ export const ADAPTER_DEPS = Symbol('ADAPTER_DEPS');
 export interface AdapterDeps { fetch: typeof fetch | null; lane: LaneReader | null; now: () => number }
 const HOUR = 3_600_000;
 const TICK_MS = 60_000;
-/** Dropped reasons Add anyway takes (classified positively: a reason not listed is never addable). */
-const ADDABLE: SearchReason[] = ['seen', 'not_remote', 'pay', 'gone', 'same_role', 'known_post'];
+/** Dropped reasons Add anyway takes (classified positively: a reason not listed is never addable). `passed` is there too: a passed link
+ * keeps its Add anyway, the way back once its message is gone (backlog 86). */
+const ADDABLE: SearchReason[] = ['seen', 'not_remote', 'pay', 'gone', 'same_role', 'known_post', 'passed'];
 type Trigger = SearchRunView['trigger'];
 type SearchRow = typeof searches.$inferSelect;
 type HitRow = typeof searchHits.$inferSelect;
@@ -42,6 +43,8 @@ const lines = (s: string) => s.split('\n').map((l) => l.trim()).filter(Boolean);
 /** The view's adapter-row order: ADAPTER_ORDER first; a domain the order does not name sorts last, store order among themselves (it still shows - the safe side). */
 const orderOf = (domain: string) => { const i = ADAPTER_ORDER.indexOf(domain); return i === -1 ? ADAPTER_ORDER.length : i; };
 const canAdd = (h: HitRow) => h.addedAnywayJobId === null && (h.verdict === 'over_cap' || (h.verdict === 'dropped' && ADDABLE.includes(h.reason as SearchReason)));
+/** What a Pass takes (backlog 86): over the cap, and no job made from it. A row that is not this is never passed (the safe side). */
+const canPass = (h: HitRow) => h.verdict === 'over_cap' && h.addedAnywayJobId === null;
 
 @Injectable()
 export class SearchService implements OnModuleInit, OnModuleDestroy {
@@ -318,6 +321,14 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
       const note = prefs.minSalary?.trim() && min === null ? copy.search.payOff : null;
       const added = this.db.transaction(() => {
         if (!this.db.select().from(searchRuns).where(and(eq(searchRuns.id, st.runId), eq(searchRuns.state, 'running'))).get()) return null;
+        // The sticky links were read before this run's work, so a Pass made while it ran is not in that map (backlog 86): read the
+        // passed links again and drop those as seen, with the same words, BEFORE the cap is counted - a passed link never takes a place.
+        const passed = new Set(this.db.select({ k: searchHits.urlKey }).from(searchHits)
+          .where(and(eq(searchHits.verdict, 'dropped'), eq(searchHits.reason, 'passed'))).all().map((r) => r.k));
+        if (passed.size) {
+          const words = copy.search.reason('passed', null);
+          hits.forEach((h, i) => { const k = urlKey(h.url); if (!drops[i] && 'key' in k && passed.has(k.key)) drops[i] = { reason: 'seen', detail: words }; });
+        }
         // I2: only the first `cap` survivors reach create; I9: only through JobsService.create.
         const send = hits.filter((_, i) => !drops[i]).slice(0, s.cap).map((h) => h.url);
         const res = this.jobs.create(send, false, { posts: false });
@@ -374,12 +385,38 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /** "I do not want this one" (backlog 86): an over-the-cap link leaves its group, and no later search brings it back. The check and the
+   * write are one transaction, so a Pass cannot land on a row another write has changed. */
+  pass(hitId: number): void {
+    this.db.transaction(() => {
+      const h = this.link(hitId);
+      if (!canPass(h)) throw new BadRequestException(copy.search.cantPass);
+      this.db.update(searchHits).set({ verdict: 'dropped', reason: 'passed', detail: null }).where(eq(searchHits.id, hitId)).run();
+    });
+  }
+
+  /** The way back, while the message's Undo still stands: over the cap and no reason again. Only a passed row with no job from it. */
+  unpass(hitId: number): void {
+    this.db.transaction(() => {
+      const h = this.link(hitId);
+      if (h.verdict !== 'dropped' || h.reason !== 'passed' || h.addedAnywayJobId !== null) throw new BadRequestException(copy.search.cantPass);
+      this.db.update(searchHits).set({ verdict: 'over_cap', reason: null, detail: null }).where(eq(searchHits.id, hitId)).run();
+    });
+  }
+
+  /** A hit row, and the search it belongs to: 404 when the row is not there, or its search is deleted (a deleted search keeps its rows). */
+  private link(hitId: number): HitRow {
+    const h = this.db.select().from(searchHits).where(eq(searchHits.id, hitId)).get();
+    const shown = h && this.db.select({ id: searches.id }).from(searchRuns).innerJoin(searches, eq(searches.id, searchRuns.searchId))
+      .where(and(eq(searchRuns.id, h.runId), isNull(searches.deletedAt))).get();
+    if (!h || !shown) throw new NotFoundException(copy.search.notFound('Link', hitId));
+    return h;
+  }
+
   async addAnyway(hitId: number): Promise<{ jobId: number }> {
+    // Read again inside the transaction: the host check takes a while, and the row may have changed under it.
     const hit = () => {
-      const h = this.db.select().from(searchHits).where(eq(searchHits.id, hitId)).get();
-      const shown = h && this.db.select({ id: searches.id }).from(searchRuns).innerJoin(searches, eq(searches.id, searchRuns.searchId))
-        .where(and(eq(searchRuns.id, h.runId), isNull(searches.deletedAt))).get();
-      if (!h || !shown) throw new NotFoundException(copy.search.notFound('Link', hitId));
+      const h = this.link(hitId);
       if (!canAdd(h)) throw new BadRequestException(copy.search.cantAdd);
       return h;
     };
@@ -453,5 +490,5 @@ export class SearchService implements OnModuleInit, OnModuleDestroy {
 const hitView = (h: HitRow, inAppJobId: number | null): SearchHitView => ({
   id: h.id, url: h.url, title: h.title, company: h.company, verdict: h.verdict, reason: h.reason as SearchReason | null,
   text: h.verdict === 'added' ? copy.search.added : h.verdict === 'over_cap' ? copy.search.overCap : copy.search.reason(h.reason as SearchReason, h.detail),
-  jobId: h.jobId ?? h.addedAnywayJobId ?? inAppJobId, canAdd: canAdd(h),
+  jobId: h.jobId ?? h.addedAnywayJobId ?? inAppJobId, canAdd: canAdd(h), canPass: canPass(h),
 });

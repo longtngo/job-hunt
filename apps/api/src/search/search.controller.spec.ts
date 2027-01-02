@@ -1,8 +1,10 @@
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
+import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApp } from '../app/configure';
 import { fakeModels } from '../ai/models';
+import { searchHits, searchRuns } from '../db/schema';
 import { makeFixture, type Fixture } from '../jobs/test-helpers';
 import type { PipelineService } from '../pipeline/pipeline.service';
 import { SearchController } from './search.controller';
@@ -74,6 +76,25 @@ describe('searches API', () => {
     expect((await json('GET', `/searches/999/runs/1/hits`)).status).toBe(404);
     expect((await json('GET', `/searches/x/runs/1/hits`)).status).toBe(400);
     expect((await json('GET', `/searches/${body.id}/runs/x/hits`)).status).toBe(400); // the run id is its own input surface: not a 404 for "that run is not here"
+  });
+
+  it('POST and DELETE hits/:id/pass are 204 and reach pass and unpass (404 for a hit that is not there, 400 for a non-numeric id, 403 without the header)', async () => {
+    const s = (await json('POST', '/searches', input)).body as { id: number };
+    const runId = f.handle.db.insert(searchRuns).values({ searchId: s.id, trigger: 'manual', state: 'done', startedAt: new Date(), finishedAt: new Date(), found: 1, added: 0 }).returning({ id: searchRuns.id }).get()!.id;
+    const hitId = f.handle.db.insert(searchHits).values({ runId, url: 'https://boards.greenhouse.io/co/1', urlKey: 'boards.greenhouse.io/co/1', title: 'T', company: 'C', location: null, workMode: null, salary: null, snippet: 's', verdict: 'over_cap' }).returning({ id: searchHits.id }).get()!.id;
+    const row = () => f.handle.db.select().from(searchHits).where(eq(searchHits.id, hitId)).get()!;
+    expect(await json('POST', `/searches/hits/${hitId}/pass`)).toMatchObject({ status: 204, body: undefined });
+    expect(row()).toMatchObject({ verdict: 'dropped', reason: 'passed', detail: null });
+    expect((await json('POST', `/searches/hits/${hitId}/pass`)).status).toBe(400); // passed once
+    expect(await json('DELETE', `/searches/hits/${hitId}/pass`)).toMatchObject({ status: 204, body: undefined });
+    expect(row()).toMatchObject({ verdict: 'over_cap', reason: null });
+    expect((await json('DELETE', `/searches/hits/${hitId}/pass`)).status).toBe(400); // undone once
+    expect((await json('POST', '/searches/hits/999/pass')).status).toBe(404);
+    expect((await json('DELETE', '/searches/hits/999/pass')).status).toBe(404);
+    expect((await json('POST', '/searches/hits/x/pass')).status).toBe(400);
+    expect((await json('DELETE', '/searches/hits/x/pass')).status).toBe(400);
+    expect((await json('POST', '/searches/hits/999/pass', undefined, {})).status).toBe(403);
+    expect((await json('DELETE', '/searches/hits/999/pass', undefined, {})).status).toBe(403);
   });
 
   it('a write without the x-job-hunt header is refused; a read is not', async () => {

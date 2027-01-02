@@ -512,6 +512,9 @@ export function useDeleteSearch() {
 }
 export const useRunSearch = () => useApi((id: number) => api('POST', `searches/${id}/run`), ['searches'], { silent: true });
 export const useAddHit = () => useApi((hitId: number) => api<{ jobId: number }>('POST', `searches/hits/${hitId}/add`), ['searches']);
+/** Pass on an over-the-cap search result (backlog 86), and its Undo. Both refresh the rows: the link leaves its group for "Passed", or comes back. */
+export const usePassHit = () => useApi((hitId: number) => api('POST', `searches/hits/${hitId}/pass`), ['searches']);
+export const useUnpassHit = () => useApi((hitId: number) => api('DELETE', `searches/hits/${hitId}/pass`), ['searches']);
 
 /**
  * One write at a time per button (no second press counts while it is out): a click while that button's write is in flight does
