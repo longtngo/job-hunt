@@ -1,21 +1,23 @@
 // What the form asks and the reader could not read (backlog 5), on real headless Chrome. The markup is cut from the real
 // pages named in each row, with made-up words.
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { type Field, readPage } from './extract';
-import { cold, on } from './test/forms';
+import { cold, launchOffline, on } from './test/forms';
 import { rsBox } from './test/react-select';
 
 const BASE = '<label for=n>Full name</label><input id=n required><label for=e>Email</label><input id=e type=email required>';
 const CV = '<label>CV<input type=file></label>';
 const form = (inner: string) => `<!doctype html><title>Apply</title><form>${BASE}${inner}${CV}<button>Submit application</button></form>`;
-const gapsOf = async (html: string) => {
-  const out: { gaps: object[]; fields: Field[] } = { gaps: [], fields: [] };
-  await on(html, async (page) => {
-    const r = await readPage(page, cold);
-    out.gaps = r.gaps.map(({ label, required, kind }) => ({ label, required, kind }));
-    out.fields = r.fields;
-  });
-  return out;
+// One Chrome for the file and a page per read: a Chrome's start is most of a read, and a test here reads up to four pages.
+let chrome: Awaited<ReturnType<typeof launchOffline>>;
+beforeAll(async () => void (chrome = await launchOffline()), 60_000);
+afterAll(() => chrome?.close());
+const gapsOf = async (html: string): Promise<{ gaps: object[]; fields: Field[] }> => {
+  const page = await chrome.ctx.newPage();
+  await page.setContent(html);
+  const { gaps, fields } = await readPage(page, cold);
+  await page.close();
+  return { gaps: gaps.map(({ label, required, kind }) => ({ label, required, kind })), fields };
 };
 
 /** bunq: the page's own box over a native list it hides. */

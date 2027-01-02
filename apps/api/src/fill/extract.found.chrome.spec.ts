@@ -1,15 +1,20 @@
 // A question the AI named goes through the same gates as one the code reads (backlog 5, design §5): what they hang on is read off the page.
 import { scan, scanArgs, type Field } from '@jh/shared/form-scan';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { leftWhy } from './policy';
-import { on } from './test/forms';
+import { launchOffline } from './test/forms';
+
+// One Chrome for the file and a page per read: a test here reads up to five pages, and a Chrome's start is most of a read.
+let chrome: Awaited<ReturnType<typeof launchOffline>>;
+beforeAll(async () => void (chrome = await launchOffline()), 60_000);
+afterAll(() => chrome?.close());
 
 /** `named`: what the AI said, each by a selector for its elements. It says nothing of the section or the words around: those are never its own. */
 const read = async (inner: string, named: { at: string; kind: string; label: string; options?: string[] }[]): Promise<Field[]> => {
-  let fields: Field[] = [];
-  await on(`<!doctype html><title>Apply</title><form><label for=n>Full name</label><input id=n name=n required><label>CV<input type=file></label>${inner}</form>`, async (page) => {
-    fields = (await page.evaluate(`((scan, a, named) => scan({ ...a, inPage: { found: named.map((q) => ({ els: [...document.querySelectorAll(q.at)], kind: q.kind, label: q.label, required: true, options: q.options ?? [], ...(q.kind === 'select' && { drawn: true }) })) } }).fields)(${scan.toString()}, ${JSON.stringify(scanArgs({ formKnown: false, written: {}, nextId: 1 }))}, ${JSON.stringify(named)})`)) as Field[];
-  });
+  const page = await chrome.ctx.newPage();
+  await page.setContent(`<!doctype html><title>Apply</title><form><label for=n>Full name</label><input id=n name=n required><label>CV<input type=file></label>${inner}</form>`);
+  const fields = (await page.evaluate(`((scan, a, named) => scan({ ...a, inPage: { found: named.map((q) => ({ els: [...document.querySelectorAll(q.at)], kind: q.kind, label: q.label, required: true, options: q.options ?? [], ...(q.kind === 'select' && { drawn: true }) })) } }).fields)(${scan.toString()}, ${JSON.stringify(scanArgs({ formKnown: false, written: {}, nextId: 1 }))}, ${JSON.stringify(named)})`)) as Field[];
+  await page.close();
   return fields.filter((f) => f.found);
 };
 const LIST = (id: string, label: string) => `<p>${label}</p><div id=${id} role=combobox aria-haspopup=listbox tabindex=0 style="height:30px">Select</div>`;

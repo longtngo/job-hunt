@@ -707,7 +707,7 @@ describe('learnedBias across the chunk of score runs it reads at once', () => {
     db().update(runs).set({ outputJson: JSON.stringify(moved) }).where(eq(runs.id, lastRun.id)).run();
     db().update(ratingEvents).set({ value: 9 }).where(eq(ratingEvents.scoreRunId, lastRun.id)).run();
     expect(learnedBias(f.handle).pay).toEqual({ lower: -2, higher: 5 });
-  });
+  }, 20_000); // 2.2 to 3.7 s on GitHub's machines, against the 5 s every test gets
 });
 
 describe('stability across runs (m7)', () => {

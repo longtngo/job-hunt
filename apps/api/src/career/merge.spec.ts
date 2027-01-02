@@ -333,7 +333,7 @@ describe('any four reads with edits between them', () => {
         c = after;
       }
     }
-  });
+  }, 20_000); // all computing: 2.0 to 4.1 s on GitHub's machines, against the 5 s every test gets
 });
 
 describe('off lines (backlog 248)', () => {
