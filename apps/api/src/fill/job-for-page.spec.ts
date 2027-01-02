@@ -166,6 +166,19 @@ describe('jobForPage and a job\'s other posts', () => {
     expect(find('https://acme.test/careers/y')).toBeNull();
     expect(find(`https://jobs.ashbyhq.com/other/${U}`)).toBeNull();
   });
+  it('a Rippling form is its job, whatever its address carries, and whichever of the two is the longer (backlog 304)', () => {
+    const at = `https://ats.rippling.com/acme/jobs/${U}`, form = `${at}/apply?jobBoardSlug=acme&jobId=${U}&step=application`;
+    const other = `https://ats.rippling.com/acme/jobs/${U.replace(/6$/, '7')}/apply?step=application`;
+    const id = add('https://acme.test/careers/x');
+    post(id, `${at}/apply`);
+    expect(find(form)).toEqual({ maybe: id, other: true });
+    h.db.update(jobPosts).set({ linkedAt: new Date() }).run();
+    expect([find(form), find(`${at}/apply?step=review`), find(at), find(other)]).toEqual([{ job: id, other: true }, { job: id, other: true }, { job: id, other: true }, null]);
+  });
+  it('a job stored by its long Rippling form link is found from the short one', () => {
+    const id = add(`https://ats.rippling.com/acme/jobs/${U}/apply?step=application`);
+    expect([find(`https://ats.rippling.com/acme/jobs/${U}`), find(`https://ats.rippling.com/other/jobs/${U}`)]).toEqual([{ job: id }, null]);
+  });
   it('a job\'s own link comes first; another post comes before a job number', () => {
     const own = add('https://acme.test/careers/x');
     const other = add('https://www.linkedin.com/jobs/view/1');

@@ -1,13 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { postingOf, sentPage } from './posting';
+import { isVendorHost, postingOf, sentPage } from './posting';
 
 const U = '0b6c9a1e-1111-4222-8333-944455556666';
 const gh = (board: string, id: string | null) => ({ vendor: 'greenhouse', board, id, url: `https://job-boards.greenhouse.io/${board}${id ? `/jobs/${id}` : ''}` });
 const ashby = (id: string | null) => ({ vendor: 'ashby', board: 'acme', id, url: `https://jobs.ashbyhq.com/acme${id ? `/${id}` : ''}` });
 const lever = (id: string | null, host = 'jobs.lever.co') => ({ vendor: 'lever', board: 'acme', id, url: `https://${host}/acme${id ? `/${id}` : ''}` });
 
+const rippling = (id: string | null) => ({ vendor: 'rippling', board: 'acme', id, url: `https://ats.rippling.com/acme/jobs${id ? `/${id}` : ''}` });
+
 describe('postingOf', () => {
   it.each([
+    [`https://ats.rippling.com/acme/jobs/${U}`, rippling(U)],
+    [`https://ats.rippling.com/acme/jobs/${U}/apply`, rippling(U)],
+    [`https://ats.rippling.com/acme/jobs/${U}/apply/?jobBoardSlug=acme&jobId=${U}&step=application`, rippling(U)],
+    [`https://ats.rippling.com/en-GB/acme/jobs/${U}/apply?step=review`, rippling(U)],
+    [`https://ats.rippling.com/fr/acme/jobs/${U}`, rippling(U)],
+    ['https://ats.rippling.com/acme/jobs', rippling(null)],
     ['https://job-boards.greenhouse.io/embed/job_app?for=acme&token=4455', gh('acme', '4455')],
     ['https://boards.greenhouse.io/embed/job_app?for=acme&token=4455&gh_src=x', gh('acme', '4455')],
     ['https://boards.greenhouse.io/embed/job_app/?token=4455&for=acme', gh('acme', '4455')],
@@ -76,12 +84,26 @@ describe('postingOf', () => {
     ['greenhouse /apply', 'https://job-boards.greenhouse.io/acme/jobs/1/apply'],
     ['greenhouse not /jobs/', 'https://job-boards.greenhouse.io/acme/job/1'],
     ['greenhouse id not a number', 'https://job-boards.greenhouse.io/acme/jobs/abc'],
+    ['rippling id not a UUID', 'https://ats.rippling.com/acme/jobs/12'],
+    ['rippling not /jobs/', `https://ats.rippling.com/acme/job/${U}`],
+    ['rippling with more after it', `https://ats.rippling.com/acme/jobs/${U}/apply/x`],
+    ['rippling with two before /jobs/, the first no language', `https://ats.rippling.com/other/acme/jobs/${U}`],
+    ['rippling, no board', `https://ats.rippling.com/jobs/${U}`],
+    ['rippling, a board alone', 'https://ats.rippling.com/acme'],
+    ['another rippling host', `https://app.rippling.com/acme/jobs/${U}`],
     ['not a URL', 'jobs.lever.co/acme'],
     ['empty', ''],
   ])('null: %s', (_l, url) => expect(postingOf(url)).toBeNull());
 });
 
+// Fill the form works on Rippling as on any site: its frames and its one yes per site are not the vendors' (backlog 304).
+it('a Rippling page is a posting, and no vendor host', () => {
+  expect(['ats.rippling.com', 'jobs.lever.co', 'jobs.ashbyhq.com', 'boards.greenhouse.io'].map(isVendorHost)).toEqual([false, true, true, true]);
+});
+
 describe('sentPage', () => {
+  it('Rippling has none we know', () => expect(sentPage(`https://ats.rippling.com/acme/jobs/${U}/confirmation`)).toBeNull());
+
   it.each([
     ['https://job-boards.greenhouse.io/Acme/jobs/1/confirmation', 'greenhouse acme 1'],
     ['https://boards.greenhouse.io/acme/jobs/1/confirmation/?gh_src=x', 'greenhouse acme 1'],
